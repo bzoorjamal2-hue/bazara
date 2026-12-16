@@ -9,40 +9,20 @@ import { useTranslation } from 'react-i18next';
 // زر المساعِدة لا يظهر بكل الصفحات، فلا نخمّن موضعه من المسار (جرّبناه فأخطأ: المساعِدة
 // تظهر بالرئيسية أيضاً لا بصفحات /store/ وحدها). بدلاً من ذلك نقيس الزر نفسه وقت العرض
 // ونجلس فوقه بفراغ ثابت — يبقى الترتيب صحيحاً مهما تغيّر مقاسه أو موضعه لاحقاً.
-const GAP = 12; // الفراغُ بينه وبين زرِّ المساعِدةِ تحتَه
 
 export default function ScrollToTopButton() {
   const { t } = useTranslation();
   const [show, setShow] = useState(false);
-  // ارتفاعُ ما تحتَنا (زرُّ المساعِدةِ + فراغُه) لا موضعُنا المطلق — انظر أدناه
-  const [stack, setStack] = useState(0);
 
-  // نقيسُ زرَّ المساعِدةِ (إن وُجد بهذه الصفحة) ونجلسُ فوقَه — **مع كلِّ تمرير**، لا مرّةً
-  // عند الظهورِ وبعدَ لحظة كما كان: الزرُّ يُركَّبُ بعدَ تحميلِ بياناتِ المتجر، والتنقّلُ
-  // بين الصفحاتِ يُبقي هذا الزرَّ ظاهراً بلا إعادةِ قياس — فكان يبقى على قياسِ صفحةٍ بلا
-  // مساعِدة (صفر) ويقعدُ فوقَها تماماً. القياسُ رخيص، و React يتجاهلُ القيمةَ نفسَها.
-  //
-  // والمقيسُ ارتفاعُه لا موضعُه: الارتفاعُ ثابتٌ لا يتغيّرُ بحركةِ الشريطِ السفليّ، فنبني
-  // عليه موضعاً نسبيّاً من ‎--bz-fab-bottom نفسِه — فينزلُ الثلاثةُ معاً بمدّةٍ واحدة.
-  // و‎offsetHeight لا ‎getBoundingClientRect: الأخيرُ يقرأُ المقاسَ بعدَ التحويل،
-  // فلو قِسناه والمؤشّرُ فوقَ الزرِّ (‎scale 1.06) لجاءَ أكبرَ من حقيقتِه.
+  // الجلوسُ فوقَ زرِّ المساعِدةِ بالتنسيقِ لا بالقياس: المساعِدةُ تعلّقُ ‎data-fab-stylist‎ على
+  // ‎<html>‎ ما دامت ظاهرة، فيضبطُ index.css ‎--bz-fab-stack‎. كان القياسُ يبحثُ عن أوّلِ زرِّ
+  // مساعِدةٍ بالصفحة — والصفحاتُ التي زرناها تبقى مبنيّةً مخفيّةً (‎<Activity>‎ بـApp.jsx)،
+  // فيجدُ نسخةَ متجرٍ مخفيّةً ارتفاعُها صفر ويقعدُ فوقَ الظاهرةِ تماماً.
   useEffect(() => {
-    const update = () => {
-      const on = window.scrollY > 600;
-      setShow(on);
-      if (!on) return;
-      const el = document.querySelector('[data-fab="stylist"]');
-      setStack(el && el.offsetHeight ? el.offsetHeight + GAP : 0);
-    };
+    const update = () => setShow(window.scrollY > 600);
     update();
-    const id = setInterval(update, 1500); // زرٌّ رُكِّبَ أو أُزيلَ والصفحةُ ساكنة
     window.addEventListener('scroll', update, { passive: true });
-    window.addEventListener('resize', update);
-    return () => {
-      clearInterval(id);
-      window.removeEventListener('scroll', update);
-      window.removeEventListener('resize', update);
-    };
+    return () => window.removeEventListener('scroll', update);
   }, []);
 
   if (!show) return null;
@@ -53,7 +33,7 @@ export default function ScrollToTopButton() {
       aria-label={t('common.backToTop')}
       title={t('common.backToTop')}
       className="bz-fab bz-fab-pos fixed start-5 z-40 flex h-11 w-11 items-center justify-center rounded-full animate-fade-in"
-      style={{ bottom: `calc(env(safe-area-inset-bottom, 0px) + var(--bz-fab-bottom) + ${stack}px)` }}
+      style={{ bottom: `calc(env(safe-area-inset-bottom, 0px) + var(--bz-fab-bottom) + var(--bz-fab-stack, 0px))` }}
     >
       {/* نصفُ قطرِ الزرّ كإخوتِه: ٢٠ من ٤٤ كانت ٤٥٪ بينما الأُخريانِ ٥٠٪،
           فيبدو السهمُ أنحلَ منهما بلا سبب */}

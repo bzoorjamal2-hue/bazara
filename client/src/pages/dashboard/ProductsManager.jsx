@@ -164,7 +164,9 @@ export default function ProductsManager({ onCount }) {
     if (sort === 'priceAsc') arr.sort((a, b) => Number(a.price) - Number(b.price));
     else if (sort === 'priceDesc') arr.sort((a, b) => Number(b.price) - Number(a.price));
     else if (sort === 'stockAsc') arr.sort((a, b) => remOrInf(a) - remOrInf(b));
-    // newest = ترتيب الخادم الأصلي (المميّزة ثم الأحدث) فلا نُعيد ترتيبه
+    // الأحدث = تاريخُ الإضافةِ وحدَه. كان ترتيبَ الخادمِ كما هو (المميّزةُ أوّلاً ثمّ الأحدث)،
+    // فتعلقُ قطعةٌ مميّزةٌ قديمةٌ فوقَ ما أُضيفَ اليوم وتبدو القائمةُ بلا ترتيب
+    else arr.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
     return arr;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [products, stockFilter, q, cat, sort, lowList, outList, hiddenList, store]);
