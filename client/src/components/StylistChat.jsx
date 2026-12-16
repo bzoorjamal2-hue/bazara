@@ -72,6 +72,20 @@ export default function StylistChat({ store, whatsapp = '', marketplace = false 
     if (open && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [messages, busy, open]);
 
+  // ‏‎data-fab-stylist‎ على ‎<html>‎ ما دام الزرُّ ظاهراً: زرُّ «العودةِ للأعلى» يقعدُ فوقَه بها
+  // (index.css). والتأثيراتُ تُنظَّفُ حين يُخفى المتجرُ بـ‎<Activity>‎ وتعودُ حين يظهر، فلا
+  // تبقى السمةُ لصفحةٍ مخفيّة. عدّادٌ لا علَم: صفحتانِ بمساعِدةٍ قد تتبادلانِ لحظةَ التنقّل.
+  const live = !disabled && !!convKey;
+  useEffect(() => {
+    if (!live) return undefined;
+    const root = document.documentElement;
+    root.dataset.fabStylist = String((Number(root.dataset.fabStylist) || 0) + 1);
+    return () => {
+      const n = (Number(root.dataset.fabStylist) || 1) - 1;
+      if (n > 0) root.dataset.fabStylist = String(n); else delete root.dataset.fabStylist;
+    };
+  }, [live]);
+
   // ممدودٌ بأعلى الصفحة، دائرةٌ مع النزول (انظر الزرّ أدناه)
   const [wide, setWide] = useState(true);
   useEffect(() => {

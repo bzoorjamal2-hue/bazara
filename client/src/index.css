@@ -6827,3 +6827,7 @@ html.dark .bz-sty-shine::after { background: linear-gradient(100deg, transparent
 @keyframes bz-sty-shine { 0% { left: -60%; } 22% { left: 130%; } 100% { left: 130%; } }
 @media (prefers-reduced-motion: reduce) { .bz-sty-shine::after { animation: none; opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .bz-sty-fab, .bz-sty-label { transition: none; } }
+
+/* زرُّ «العودةِ للأعلى» يقعدُ فوقَ زرِّ مساعِدةِ الأناقةِ حين يظهر: ارتفاعُه (٥٦) + فراغ ١٢.
+   المساعِدةُ تعلّقُ السمةَ ما دامت ظاهرة (StylistChat.jsx) — بالتنسيقِ لا بالقياس */
+html[data-fab-stylist] { --bz-fab-stack: 68px; }
