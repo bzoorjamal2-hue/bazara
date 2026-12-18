@@ -53,7 +53,7 @@ router.get('/store/:slug/areas', cacheGet(300), getStoreAreas);
 router.post('/store/:slug/visit', trackStoreVisit);
 // منتجات متعدّدة بطلب واحد (?ids=1,2,3) — تستخدمها المفضّلة بدل طلب لكل قطعة
 router.get('/products', cacheGet(15), getProductsByIds);
-router.get('/product/:id', idParam, handleValidation, getProductById);
+router.get('/product/:id', idParam, handleValidation, cacheGet(15), getProductById); // كاش قصير: أكثر صفحة بتنزار
 router.post('/product/:id/reviews', reviewLimiter, idParam, reviewRules, handleValidation, addReview);
 router.post('/coupon/validate', validateCoupon);
 router.post('/loyalty', loyaltyPreview); // معاينة خصم الولاء (كل N طلبات → خصم %)

@@ -1171,7 +1171,7 @@ export async function listPayoutRequests(req, res, next) {
               s.updated_at, u.email
          FROM stores s JOIN users u ON u.id = s.user_id
         WHERE s.bank_iban <> ''
-        ORDER BY (s.payout_status = 'pending') DESC, s.updated_at DESC`
+        ORDER BY (s.payout_status = 'pending') DESC, s.updated_at DESC LIMIT 300`
     );
     res.json({ payouts: r.rows.map((s) => ({
       id: s.id,

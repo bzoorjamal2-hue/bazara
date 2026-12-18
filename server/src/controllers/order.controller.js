@@ -1,3 +1,4 @@
+import { PHONE9 } from '../utils/phone9.js';
 import crypto from 'crypto';
 import { query, withTransaction } from '../config/db.js';
 import { isLahzaConfigured, initializeTransaction, verifyTransaction, PAY_CURRENCY } from '../config/lahza.js';
@@ -58,59 +59,30 @@ async function notifyOwnerNewOrder(storeId, info) {
   }
 }
 
-// يخصم الكمية المطلوبة من مخزون المنتج العام ومن مخزون المقاس/اللون (إن وُجد) — لا يقل عن صفر
+// يخصم الكمية المطلوبة من مخزون المنتج العام ومن مخزون المقاس/اللون (إن وُجد) — لا يقل عن صفر.
+// تحديثٌ واحدٌ لكلِّ قطعة (عدّادُ المبيعات + المخزونُ العامّ + المقاس + اللون معاً) بدلَ أربعة:
+// كان تأكيدُ طلبٍ بثلاثِ قطعٍ يرسلُ اثني عشرَ استعلاماً متتالياً داخلَ المعاملة.
+// sign = -1 للخصم (تأكيد) و +1 للإرجاع (إلغاء طلبٍ خُصم).
+const STOCK_SQL = `
+  UPDATE products SET
+    sold_count = GREATEST(0, sold_count - ($5::int * $2::int)),
+    stock = CASE WHEN stock IS NULL THEN NULL ELSE GREATEST(0, stock + ($5::int * $2::int)) END,
+    size_stock = CASE WHEN $3::text <> '' AND size_stock ? $3::text
+      THEN jsonb_set(size_stock, ARRAY[$3::text], to_jsonb(GREATEST(0, COALESCE((size_stock->>$3::text)::int, 0) + ($5::int * $2::int))))
+      ELSE size_stock END,
+    color_stock = CASE WHEN $3::text <> '' AND $4::text <> '' AND color_stock ? $4::text AND (color_stock->$4::text) ? $3::text
+      THEN jsonb_set(color_stock, ARRAY[$4::text, $3::text], to_jsonb(GREATEST(0, COALESCE((color_stock->$4::text->>$3::text)::int, 0) + ($5::int * $2::int))))
+      ELSE color_stock END
+  WHERE id = $1`;
+const stockArgs = (it, sign) => [it.id, Number(it.qty) || 0, String(it.size || ''), String(it.color || ''), sign];
+
 async function decrementStock(orderItems, q = query) {
-  for (const it of orderItems) {
-    const qty = it.qty;
-    // عدّاد المبيعات الحقيقي — يزيد عند تأكيد الطلب (دليل اجتماعي للزبائن)
-    await q('UPDATE products SET sold_count = sold_count + $2 WHERE id = $1', [it.id, qty]);
-    // المخزون العام (NULL = متوفّر دائماً → لا يُلمس)
-    await q('UPDATE products SET stock = GREATEST(0, stock - $2) WHERE id = $1 AND stock IS NOT NULL', [it.id, qty]);
-    // مخزون المقاس المجمّع (نمرة) إن كان المنتج يتتبّع كميات لكل مقاس
-    if (it.size) {
-      await q(
-        `UPDATE products
-         SET size_stock = jsonb_set(size_stock, ARRAY[$2::text], to_jsonb(GREATEST(0, COALESCE((size_stock->>$2)::int, 0) - $3)))
-         WHERE id = $1 AND size_stock ? $2`,
-        [it.id, it.size, qty]
-      );
-    }
-    // مخزون اللون ثم النمرة إن كان المنتج يتتبّع المخزون لكل لون
-    if (it.color && it.size) {
-      await q(
-        `UPDATE products
-         SET color_stock = jsonb_set(color_stock, ARRAY[$2::text, $3::text], to_jsonb(GREATEST(0, COALESCE((color_stock->$2->>$3)::int, 0) - $4)))
-         WHERE id = $1 AND color_stock ? $2 AND (color_stock->$2) ? $3`,
-        [it.id, it.color, it.size, qty]
-      );
-    }
-  }
+  for (const it of orderItems) await q(STOCK_SQL, stockArgs(it, -1));
 }
 
 // يعيد الكميات للمخزون (عند إلغاء طلب سبق أن خُصم)
 async function restoreStock(orderItems, q = query) {
-  for (const it of orderItems || []) {
-    const qty = it.qty;
-    // إرجاع/إلغاء طلب مؤكّد → نخفّض عدّاد المبيعات بنفس الكمية
-    await q('UPDATE products SET sold_count = GREATEST(0, sold_count - $2) WHERE id = $1', [it.id, qty]);
-    await q('UPDATE products SET stock = stock + $2 WHERE id = $1 AND stock IS NOT NULL', [it.id, qty]);
-    if (it.size) {
-      await q(
-        `UPDATE products
-         SET size_stock = jsonb_set(size_stock, ARRAY[$2::text], to_jsonb(COALESCE((size_stock->>$2)::int, 0) + $3))
-         WHERE id = $1 AND size_stock ? $2`,
-        [it.id, it.size, qty]
-      );
-    }
-    if (it.color && it.size) {
-      await q(
-        `UPDATE products
-         SET color_stock = jsonb_set(color_stock, ARRAY[$2::text, $3::text], to_jsonb(COALESCE((color_stock->$2->>$3)::int, 0) + $4))
-         WHERE id = $1 AND color_stock ? $2 AND (color_stock->$2) ? $3`,
-        [it.id, it.color, it.size, qty]
-      );
-    }
-  }
+  for (const it of orderItems || []) await q(STOCK_SQL, stockArgs(it, 1));
 }
 
 // ── حساب الربح ────────────────────────────────────────────────────────────────
@@ -430,8 +402,8 @@ export async function createCodOrder(req, res, next) {
              COUNT(*) FILTER (WHERE status IN ('confirmed','shipped','delivered'))::int AS confirmed,
              COUNT(*) FILTER (WHERE status = 'new' AND discount > 0 AND coupon_code = '' AND COALESCE(referral_code,'') = '')::int AS pending_reward
            FROM orders
-           WHERE store_id = $1 AND regexp_replace(customer_phone, '\\D', '', 'g') LIKE $2`,
-          [storeId, '%' + last9]
+           WHERE store_id = $1 AND ${PHONE9('customer_phone')} = $2`,
+          [storeId, last9]
         );
         const confirmed = cr.rows[0].confirmed;
         const pendingReward = cr.rows[0].pending_reward;
@@ -926,14 +898,14 @@ async function customerStats(storeId, keys) {
   if (!list.length) return {};
   try {
     const r = await query(
-      `SELECT RIGHT(regexp_replace(customer_phone, '\\D', '', 'g'), 9) AS k,
+      `SELECT ${PHONE9('customer_phone')} AS k,
               COUNT(*)::int AS orders,
               COUNT(*) FILTER (WHERE ${SOLD})::int AS done,
               COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled,
               COALESCE(SUM(total) FILTER (WHERE ${SOLD}), 0)::float AS spent,
               MIN(created_at) AS first_at
          FROM orders
-        WHERE store_id = $1 AND RIGHT(regexp_replace(customer_phone, '\\D', '', 'g'), 9) = ANY($2)
+        WHERE store_id = $1 AND ${PHONE9('customer_phone')} = ANY($2)
         GROUP BY 1`,
       [storeId, list]
     );
@@ -958,7 +930,7 @@ export async function getCustomer(req, res, next) {
     const recent = await query(
       `SELECT id, reference, status, total, created_at, customer_name
          FROM orders
-        WHERE store_id = $1 AND RIGHT(regexp_replace(customer_phone, '\\D', '', 'g'), 9) = $2
+        WHERE store_id = $1 AND ${PHONE9('customer_phone')} = $2
         ORDER BY created_at DESC LIMIT 5`,
       [store.id, key]
     );
@@ -984,7 +956,7 @@ export async function listCustomers(req, res, next) {
     const store = await getUserStore(req.user.id);
     if (!store) return res.status(404).json({ error: 'لا يوجد متجر.' });
     const r = await query(
-      `SELECT RIGHT(regexp_replace(customer_phone, '\\D', '', 'g'), 9) AS k,
+      `SELECT ${PHONE9('customer_phone')} AS k,
               (ARRAY_AGG(customer_name ORDER BY created_at DESC))[1] AS name,
               (ARRAY_AGG(customer_phone ORDER BY created_at DESC))[1] AS phone,
               (ARRAY_AGG(city ORDER BY created_at DESC))[1] AS city,

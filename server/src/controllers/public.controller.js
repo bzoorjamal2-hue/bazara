@@ -10,10 +10,15 @@ import { ensureToken } from './opost.controller.js';
 import { categoryAliases } from '../utils/category.js';
 import { BUILTIN_CATS, normDept, normDepts, withPlatformLinks } from '../utils/department.js';
 import { paidOnline, codAmount } from '../utils/cod.js';
+import { PHONE9 } from '../utils/phone9.js';
+import { clearPublicCache } from '../middleware/cache.js';
 
 // أعمدة المنتج + بيانات المتجر + تجميع التقييمات. نربط users لفلترة المشتركين الفعّالين.
 const PRODUCT_SELECT = `
-  SELECT p.*, s.slug AS store_slug, s.name AS store_name, s.logo_url AS store_logo,
+  SELECT p.id, p.store_id, p.name, p.price, p.old_price, p.sale_ends_at, p.description, p.size, p.color,
+         p.category, p.department, p.platform_category, p.image_url, p.images, p.video_url, p.stock,
+         p.sold_count, p.size_stock, p.color_stock, p.color_images, p.featured, p.created_at,
+         s.slug AS store_slug, s.name AS store_name, s.logo_url AS store_logo,
          s.whatsapp AS store_whatsapp, s.instagram AS store_instagram, s.phone AS store_phone,
          s.size_chart AS store_size_chart, s.return_policy AS store_return_policy,
          s.fb_pixel AS store_fb_pixel, s.tiktok_pixel AS store_tiktok_pixel, s.ga_id AS store_ga_id,
@@ -24,10 +29,12 @@ const PRODUCT_SELECT = `
   -- WHERE كي يسري على كل مستدعٍ بلا أن يضيفه بنفسه.
   JOIN stores s ON s.id = p.store_id AND p.hidden_at IS NULL
   JOIN users u ON u.id = s.user_id
-  LEFT JOIN (
-    SELECT product_id, AVG(rating)::numeric AS avg, COUNT(*)::int AS cnt
-    FROM reviews GROUP BY product_id
-  ) r ON r.product_id = p.id
+  -- التقييماتُ لكلِّ قطعةٍ بعينِها (LATERAL بفهرسِ product_id). كان تجميعاً لجدولِ التقييماتِ
+  -- كاملاً ثمّ وصلاً — يُعادُ مع كلِّ قائمةٍ مهما صغُرت، ويكبرُ مع كلِّ تقييمٍ بالمنصّة.
+  LEFT JOIN LATERAL (
+    SELECT AVG(rating)::numeric AS avg, COUNT(*)::int AS cnt
+    FROM reviews WHERE product_id = p.id
+  ) r ON true
 `;
 
 function mapStorePublic(s) {
@@ -122,12 +129,12 @@ export async function getHomeData(_req, res, next) {
   try {
     const active = activeStoreSql('u');
     const stores = await query(
-      `SELECT s.*, COUNT(p.id)::int AS products_count
+      // الثمانيةُ أوّلاً ثمّ عدُّ قطعِها — لا وصلَ كلِّ المتاجرِ بكلِّ القطعِ ثمّ التجميع
+      `SELECT s.*, (SELECT COUNT(*)::int FROM products p WHERE p.store_id = s.id) AS products_count
        FROM stores s
        JOIN users u ON u.id = s.user_id
-       LEFT JOIN products p ON p.store_id = s.id
        WHERE ${active}
-       GROUP BY s.id ORDER BY s.featured DESC, s.created_at DESC LIMIT 8`
+       ORDER BY s.featured DESC, s.created_at DESC LIMIT 8`
     );
 
     const featured = await query(`${PRODUCT_SELECT} WHERE p.featured = true AND ${active} ORDER BY p.created_at DESC LIMIT 8`);
@@ -221,7 +228,9 @@ export async function getStoreBySlug(req, res, next) {
 // تتبّع الطلبات: الزبون يُدخل رقم هاتفه فيرى حالة طلباته (مطابقة بآخر 9 أرقام لتفادي اختلاف الصيغة)
 export async function trackOrders(req, res, next) {
   const phone = String(req.body.phone || '').replace(/\D/g, '');
-  if (phone.length < 6) return res.status(400).json({ error: 'أدخل رقم هاتف صحيح.' });
+  // آخرُ ٩ أرقام تطابقُ الرقمَ بأيِّ صيغة (059… / +970 59… / 97259…) — وبفهرسٍ عليها
+  // (idx_orders_phone9) لا مسحاً لكلِّ طلباتِ المنصّة مع كلِّ بحث
+  if (phone.length < 9) return res.status(400).json({ error: 'أدخلي رقم الجوّال كاملاً.' });
   const last9 = phone.slice(-9);
   try {
     const r = await query(
@@ -233,9 +242,9 @@ export async function trackOrders(req, res, next) {
               o.eps_barcode, o.eps_status, o.eps_sent_at,
               o.gobox_barcode, o.gobox_status, o.gobox_sent_at
        FROM orders o JOIN stores s ON s.id = o.store_id
-       WHERE regexp_replace(o.customer_phone, '\\D', '', 'g') LIKE $1
+       WHERE ${PHONE9('o.customer_phone')} = $1
        ORDER BY o.created_at DESC LIMIT 20`,
-      ['%' + last9]
+      [last9]
     );
     // معلومات شركة التوصيل للزبون: الاسم + الحالة الحيّة (معرّبة) + رقم التتبّع.
     // '✓' يعني أُرسل بلا رقم تتبّع من الشركة — لا نعرضه كرقم.
@@ -253,7 +262,8 @@ export async function trackOrders(req, res, next) {
       orders: r.rows.map((o) => ({
         reference: o.reference,
         status: o.status,
-        items: o.items,
+        // بلا سعر التكلفة: الطلب يحفظ cost لحساب أرباح التاجرة — ما بيطلع للزبونة أبداً
+        items: (Array.isArray(o.items) ? o.items : []).map(({ cost, ...it }) => it), // eslint-disable-line no-unused-vars
         total: Number(o.total),
         deliveryFee: Number(o.delivery_fee || 0),
         discount: Number(o.discount || 0),
@@ -303,8 +313,8 @@ export async function loyaltyPreview(req, res, next) {
          COUNT(*) FILTER (WHERE status IN ('confirmed','shipped','delivered'))::int AS confirmed,
          COUNT(*) FILTER (WHERE status = 'new' AND discount > 0 AND coupon_code = '' AND COALESCE(referral_code,'') = '')::int AS pending_reward
        FROM orders
-       WHERE store_id = $1 AND regexp_replace(customer_phone, '\\D', '', 'g') LIKE $2`,
-      [s.id, '%' + phone.slice(-9)]
+       WHERE store_id = $1 AND ${PHONE9('customer_phone')} = $2`,
+      [s.id, phone.slice(-9)]
     );
     const confirmed = cr.rows[0].confirmed;
     const eligible = confirmed > 0 && confirmed % every === 0 && cr.rows[0].pending_reward === 0;
@@ -482,7 +492,7 @@ export async function getProductById(req, res, next) {
     const viewing = recordView(id);
 
     const reviews = await query(
-      'SELECT id, author_name, rating, comment, image_url, created_at FROM reviews WHERE product_id = $1 ORDER BY created_at DESC',
+      'SELECT id, author_name, rating, comment, image_url, created_at FROM reviews WHERE product_id = $1 ORDER BY created_at DESC LIMIT 50',
       [id]
     );
 
@@ -723,6 +733,7 @@ export async function addReview(req, res, next) {
       [id, name, stars, (comment || '').trim().slice(0, 500), imageUrl]
     );
     const r = result.rows[0];
+    clearPublicCache(); // صفحة القطعة مكاشة 15ث — التقييم الجديد يظهر فوراً
     res.status(201).json({
       review: { id: r.id, authorName: r.author_name, rating: r.rating, comment: r.comment, imageUrl: r.image_url || '', createdAt: r.created_at },
     });
