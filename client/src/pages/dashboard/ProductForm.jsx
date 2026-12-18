@@ -15,6 +15,7 @@ import { XIcon, ClockIcon, PaletteIcon, CameraIcon, StarIcon, EditIcon, TagIcon,
 import { Field, DateInput, Tip } from '../../components/FormField.jsx';
 import { sizesForDept, sizeLabel } from '../../utils/sizes.js';
 import { colorToCss, COLOR_SUGGESTIONS } from '../../utils/colorDot.js';
+import { cldVideoPoster } from '../../utils/cloudinary.js';
 
 // فئات المنصّة من مصدرها الموحّد لا مكتوبةً هنا: كانت السبع مكرّرةً بهذا الملف،
 // فالفئة التي يضيفها المدير لا تظهر بقائمة اختيار الفئة عند إضافة منتج — تبقى
@@ -111,11 +112,13 @@ export default function ProductForm({ initial, onClose, onSaved }) {
   // يعبّئُ الفارغَ ويستبدلُ ما اقترحَه هو سابقاً، ولا يمسُّ ما كتبَته التاجرةُ بيدِها.
   const [ai, setAi] = useState({ busy: false, colors: [], note: '', err: '' });
   const aiFill = async () => {
-    if (!form.imageUrl || ai.busy) return;
+    // الصورةُ الرئيسيّةُ أوّلاً، وإلّا لقطةُ الفيديو — كثيرٌ من التاجراتِ يرفعنَ فيديو فقط
+    const src = form.imageUrl || (form.videoUrl ? cldVideoPoster(form.videoUrl, 960) : '');
+    if (!src || ai.busy) return;
     setAi({ busy: true, colors: [], note: '', err: '' });
     try {
       const { data } = await api.post('/products/ai-fill', {
-        imageUrl: form.imageUrl,
+        imageUrl: src,
         categories: allCats.filter((c) => enabled.includes(c.dept) || c.dept === dept).map((c) => ({ value: c.value, label: c.label })),
         lang: i18n.language,
       });
@@ -285,7 +288,30 @@ export default function ProductForm({ initial, onClose, onSaved }) {
             <Field label={t('dashboard.product.image')} tip={t('dashboard.product.imageTip')} icon={<CameraIcon className="h-4 w-4" />} required>
               <ImageInput value={form.imageUrl} onChange={(v) => setForm({ ...form, imageUrl: v })} />
             </Field>
-            {form.imageUrl && (
+            <Field
+              label={t('dashboard.product.gallery')}
+              tip={t('dashboard.product.galleryTip')}
+              optional
+              hint={form.images.length ? t('dashboard.product.galleryCount', { count: form.images.length }) : ''}
+            >
+              <div className="space-y-3">
+                {form.images.map((img, idx) => (
+                  <div key={idx} className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1">
+                      <ImageInput value={img} onChange={(v) => setGalleryAt(idx, v)} />
+                    </div>
+                    <button type="button" onClick={() => removeGallery(idx)} className="mt-1 rounded-lg p-2 text-stone-400 hover:text-red-300"><XIcon className="h-4 w-4" /></button>
+                  </div>
+                ))}
+                {form.images.length < 5 && (
+                  <button type="button" onClick={addGallery} className="btn-ghost w-full text-sm">＋ {t('dashboard.product.addImage')}</button>
+                )}
+              </div>
+            </Field>
+            <Field label={t('dashboard.product.video')} tip={t('dashboard.product.videoTip')} optional>
+              <VideoInput value={form.videoUrl} onChange={(v) => setForm({ ...form, videoUrl: v })} />
+            </Field>
+            {(form.imageUrl || form.videoUrl) && (
               <div className="rounded-xl border border-gold-400/25 bg-gold-400/[0.06] p-3">
                 <button
                   type="button"
@@ -322,29 +348,6 @@ export default function ProductForm({ initial, onClose, onSaved }) {
                 )}
               </div>
             )}
-            <Field
-              label={t('dashboard.product.gallery')}
-              tip={t('dashboard.product.galleryTip')}
-              optional
-              hint={form.images.length ? t('dashboard.product.galleryCount', { count: form.images.length }) : ''}
-            >
-              <div className="space-y-3">
-                {form.images.map((img, idx) => (
-                  <div key={idx} className="flex items-start gap-2">
-                    <div className="min-w-0 flex-1">
-                      <ImageInput value={img} onChange={(v) => setGalleryAt(idx, v)} />
-                    </div>
-                    <button type="button" onClick={() => removeGallery(idx)} className="mt-1 rounded-lg p-2 text-stone-400 hover:text-red-300"><XIcon className="h-4 w-4" /></button>
-                  </div>
-                ))}
-                {form.images.length < 5 && (
-                  <button type="button" onClick={addGallery} className="btn-ghost w-full text-sm">＋ {t('dashboard.product.addImage')}</button>
-                )}
-              </div>
-            </Field>
-            <Field label={t('dashboard.product.video')} tip={t('dashboard.product.videoTip')} optional>
-              <VideoInput value={form.videoUrl} onChange={(v) => setForm({ ...form, videoUrl: v })} />
-            </Field>
           </Section>
 
           {/* ٢) المعلومات الأساسية */}

@@ -6832,3 +6832,39 @@ html.dark .bz-sty-shine::after { background: linear-gradient(100deg, transparent
 /* زرُّ «العودةِ للأعلى» يقعدُ فوقَ زرِّ مساعِدةِ الأناقةِ حين يظهر: ارتفاعُه (٥٦) + فراغ ١٢.
    المساعِدةُ تعلّقُ السمةَ ما دامت ظاهرة (StylistChat.jsx) — بالتنسيقِ لا بالقياس */
 html[data-fab-stylist] { --bz-fab-stack: 68px; }
+
+/* فسيفساءُ الهيرو الافتراضيّ — ستُّ قطعٍ حقيقيّةٍ خلفَ النصّ (ثلاثٌ × اثنتان على
+   الجوال، صفٌّ من ستٍّ على الشاشةِ العريضة)، معتّمةٌ بتدرّجٍ يشتدُّ حيثُ النصّ. */
+.bz-hero-mosaic {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(2, 1fr);
+  gap: 3px;
+  background: #151413;
+}
+@media (min-width: 1024px) {
+  .bz-hero-mosaic { grid-template-columns: repeat(6, 1fr); grid-template-rows: 1fr; }
+}
+.bz-hero-mosaic > span { min-height: 0; overflow: hidden; }
+.bz-hero-mosaic img {
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  object-fit: cover;
+  filter: saturate(0.9);
+}
+.bz-hero-mosaic::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(85% 60% at 50% 50%, rgba(21, 20, 19, 0.74) 0%, rgba(21, 20, 19, 0.38) 100%),
+    linear-gradient(180deg, rgba(21, 20, 19, 0.2) 0%, rgba(21, 20, 19, 0.6) 100%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bz-hero-mosaic img { animation: bz-mosaic-drift 16s ease-in-out infinite alternate; }
+}
+@keyframes bz-mosaic-drift {
+  from { transform: scale(1); }
+  to { transform: scale(1.08); }
+}
