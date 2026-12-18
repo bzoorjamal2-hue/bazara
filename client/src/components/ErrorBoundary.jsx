@@ -1,5 +1,6 @@
 import { Component } from 'react';
 import { reloadOnce, canReloadOnce } from '../utils/chunkReload.js';
+import { reportError } from '../utils/errorReport.js';
 
 // حاجز أخطاء.
 //
@@ -32,6 +33,7 @@ export default class ErrorBoundary extends Component {
 
   componentDidCatch(error, info) {
     console.error('واجهة: انهيار أثناء الرسم', error, info?.componentStack);
+    reportError(error, { componentStack: info?.componentStack });
     // أكثرُ الانهياراتِ شيوعاً ليس عطلاً في الكود بل نشرةٌ جديدةٌ وصلت والصفحةُ
     // ما تزال تعملُ بالحزمةِ القديمة: قطعةٌ قديمةٌ تستوردُ من قطعةٍ جديدةٍ فلا تجدُ
     // ما تطلب، فيُرسَمُ عنصرٌ غيرُ معرَّف. تحميلةٌ واحدةٌ تُصلحُه، وقد كانت المستخدمةُ

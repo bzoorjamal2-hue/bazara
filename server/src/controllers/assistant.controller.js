@@ -2,6 +2,7 @@ import { query } from '../config/db.js';
 import { mapProduct } from './product.controller.js';
 import { activeStoreSql } from '../utils/subscription.js';
 import { loadBot, botActiveNow, agentReply, countReply } from '../utils/salesAgent.js';
+import { aiCacheKey, aiCacheGet, aiCacheSet } from '../utils/aiCache.js';
 
 // مساعِدة التسوّق الذكية — ترشّح للزبونة قطعاً من منتجات هذا المتجر فقط (grounding).
 // تعمل بثلاث طبقات حسب المتوفّر، فلا تتعطّل أبداً وتشتغل مجاناً افتراضياً:
@@ -519,7 +520,15 @@ export async function chatAssistant(req, res, next) {
           : m));
       }
 
-      if (process.env.ANTHROPIC_API_KEY) {
+      // سؤال تكرّر بنفس المتجر ونفس الكتالوج → الجواب من الكاش بلا توكنات (utils/aiCache.js)
+      const provider = process.env.ANTHROPIC_API_KEY ? `claude:${process.env.ASSISTANT_MODEL || ''}` : 'gemini';
+      const cacheKey = !image && (process.env.ANTHROPIC_API_KEY || process.env.GEMINI_API_KEY)
+        ? aiCacheKey(provider, sys, aiMessages) : null;
+      const cached = cacheKey ? aiCacheGet(cacheKey) : null;
+
+      if (cached) {
+        result = { reply: cached.reply, ids: cached.ids.filter((id) => validIds.has(id)) };
+      } else if (process.env.ANTHROPIC_API_KEY) {
         result = await callClaude(sys, aiMessages, validIds);
       } else if (process.env.GEMINI_API_KEY && !image) {
         result = await callGemini(sys, aiMessages, validIds);
@@ -529,6 +538,7 @@ export async function chatAssistant(req, res, next) {
       } else {
         result = ruleBasedRecommend(rows, recentUserText, lang);
       }
+      if (cacheKey && !cached && result?.reply) aiCacheSet(cacheKey, { reply: result.reply, ids: [...(result.ids || [])] });
     } catch (aiErr) {
       console.error('⚠️ مزوّد الذكاء فشل، نسقط للقواعد:', aiErr.message);
       result = image

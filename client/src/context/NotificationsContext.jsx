@@ -92,7 +92,8 @@ export function NotificationsProvider({ children }) {
     const onVisible = () => { if (document.visibilityState === 'visible') refreshCount(); };
     document.addEventListener('visibilitychange', onVisible);
 
-    const timer = setInterval(refreshCount, POLL_MS);
+    // فقط والصفحة ظاهرة (عند الرجوع إليها يتحدّث فوراً عبر visibilitychange أعلاه)
+    const timer = setInterval(() => { if (!document.hidden) refreshCount(); }, POLL_MS);
     return () => {
       navigator.serviceWorker?.removeEventListener('message', onSwMessage);
       document.removeEventListener('visibilitychange', onVisible);

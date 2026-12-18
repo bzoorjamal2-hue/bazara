@@ -15,12 +15,31 @@ const stripSslMode = (url) => {
   try { const u = new URL(url); u.searchParams.delete('sslmode'); return u.toString(); } catch { return url; }
 };
 
+// ‏حوضُ الاتصالات (Connection pooling): اتصالاتٌ مفتوحةٌ تُعادُ لكلِّ طلب بدلَ فتحِ اتصالٍ
+// جديدٍ (مصافحةُ TLS مع Neon ~٥٠–١٥٠ م.ث) مع كلِّ استعلام. الإعداداتُ كانت افتراضيّةَ pg:
+//   • max 10 — تحت ضغطِ آلافِ الزوّار يصطفُّ الطلبُ الحادي عشر بانتظارِ اتصال؛
+//     PG_POOL_MAX يرفعُه بلا نشر (مع رابطِ Neon الـ«pooler» يحتملُ المئات).
+//   • connectionTimeoutMillis كان «انتظرْ للأبد»: قاعدةٌ نائمةٌ أو حوضٌ ممتلئ يعلّقُ الطلبَ
+//     حتى يقطعَه المتصفّح. صار ١٠ ثوانٍ ثمّ خطأٌ واضحٌ يُسجَّل ويُعالَج.
+//   • idleTimeoutMillis: الاتصالُ الخاملُ يُغلَقُ بعد ٣٠ ثانية — Neon يحسبُ وقتَ الحوسبة
+//     ما دام اتصالٌ مفتوحاً، فلا نُبقيه صاحياً بلا عمل.
+//   • keepAlive: لا يقطعُ موزّعُ الشبكةِ اتصالاً خاملاً بصمتٍ فيفشلَ أوّلُ استعلامٍ عليه.
+const POOL_OPTS = {
+  max: Math.min(100, Math.max(5, Number(process.env.PG_POOL_MAX) || 20)),
+  idleTimeoutMillis: 30_000,
+  connectionTimeoutMillis: 10_000,
+  keepAlive: true,
+  allowExitOnIdle: false,
+};
+
 const pool = rawUrl
   ? new Pool({
       connectionString: stripSslMode(rawUrl),
       ssl: useSsl ? { rejectUnauthorized: false } : false,
+      ...POOL_OPTS,
     })
   : new Pool({
+      ...POOL_OPTS,
       host: process.env.PGHOST,
       port: Number(process.env.PGPORT) || 5432,
       user: process.env.PGUSER,

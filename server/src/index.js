@@ -1,3 +1,6 @@
+import 'dotenv/config'; // المتغيّرات أوّلاً (لـ Sentry محلياً)
+import './instrument.js'; // أوّلاً: مراقبة الأخطاء (Sentry) قبل أيّ شيء
+import './utils/httpGuard.js'; // مهلة + إعادة محاولة + قاطع دائرة لكلّ اتصال خارجي
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -26,6 +29,7 @@ import opostRoutes from './routes/opost.routes.js';
 import { syncAllConnectedStores } from './controllers/opost.controller.js';
 import { notifyAbandonedCheckouts } from './controllers/abandoned.controller.js';
 import { sendWeeklyReports } from './utils/weeklyReport.js';
+import { cleanupOldData } from './utils/cleanup.js';
 import epsRoutes from './routes/eps.routes.js';
 import { epsWebhook, syncAllEpsStores } from './controllers/eps.controller.js';
 import goboxRoutes from './routes/gobox.routes.js';
@@ -46,6 +50,8 @@ import { subscriptionPaytabsCallback } from './controllers/subscription.controll
 import { robots, sitemap, indexNowKey, shareProduct, shareStore, shareStory } from './controllers/seo.controller.js';
 import { issueCsrfToken, verifyCsrf, getCsrfToken } from './middleware/csrf.js';
 import { notFound, errorHandler } from './middleware/errorHandler.js';
+import { openCircuits } from './utils/httpGuard.js';
+import { publicCacheSize } from './middleware/cache.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -89,7 +95,10 @@ app.use(
     origin: (origin, cb) => {
       // نسمح بالطلبات بدون origin (مثل أدوات الخادم) وبالأصول المسموحة
       if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
-      return cb(new Error('Not allowed by CORS'));
+      // 403 لا 500: موقع غريب أو بوت — مش عطل بالخادم (وما بيعبّي Sentry بإزعاج)
+      const e = new Error('Not allowed by CORS');
+      e.status = 403;
+      return cb(e);
     },
     credentials: true,
   })
@@ -146,7 +155,39 @@ app.post('/api/subscription/paytabs-callback', subscriptionPaytabsCallback);
 app.use('/api', verifyCsrf);
 
 // فحص صحة الخادم + مسار توكن CSRF
+// /api/health        → خفيف جداً (لفحص Render التلقائي): العملية حيّة؟ لا يلمس القاعدة،
+//                       كي لا يعيد Render تشغيل الخادم كلّما تأخّرت Neon لحظة.
+// /api/health/full   → للمراقبة (UptimeRobot مثلاً): يفحص القاعدة فعلاً ويعرض الحالة كاملة،
+//                       ويرجع 503 إذا القاعدة لا تردّ — فيصلك تنبيه.
+const BOOTED_AT = Date.now();
 app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
+app.get('/api/health/full', async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const t0 = Date.now();
+  let db = 'ok';
+  let dbMs = null;
+  try {
+    await Promise.race([
+      pool.query('SELECT 1'),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000)),
+    ]);
+    dbMs = Date.now() - t0;
+  } catch (e) {
+    db = `down: ${e.message}`.slice(0, 120);
+  }
+  const mem = process.memoryUsage();
+  const down = openCircuits();
+  res.status(db === 'ok' ? 200 : 503).json({
+    status: db === 'ok' ? (down.length ? 'degraded' : 'ok') : 'down',
+    db, dbMs,
+    pool: { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount },
+    externalDown: down, // خدمات خارجية متوقّفة الآن (الموقع يكمل بدونها)
+    cache: publicCacheSize(),
+    memoryMB: { rss: Math.round(mem.rss / 1048576), heap: Math.round(mem.heapUsed / 1048576) },
+    uptimeMin: Math.round((Date.now() - BOOTED_AT) / 60000),
+    version: (process.env.RENDER_GIT_COMMIT || '').slice(0, 7) || undefined,
+  });
+});
 app.get('/api/csrf', getCsrfToken);
 
 // مسارات الـ API
@@ -818,11 +859,63 @@ async function refreshAllPageFields() {
   }
 }
 
+// ───────── فهارسُ الاستعلاماتِ الساخنة ─────────
+// تُبنى CONCURRENTLY بعد الإقلاع: البناءُ العاديُّ يقفلُ الكتابةَ على الجدولِ طوالَ مدّتِه،
+// وجدولُ الطلباتِ لا يُقفَل. فهرسٌ موجودٌ يُتخطّى (IF NOT EXISTS)، وفشلُ واحدٍ لا يمنعُ البقية.
+// كلُّ واحدٍ هنا يقابلُ استعلاماً يجري مع كلِّ زيارةٍ أو طلب:
+const HOT_INDEXES = [
+  // قائمةُ طلباتِ التاجرة والإحصائيّات: «طلباتُ هذا المتجر، الأحدثُ أوّلاً»
+  'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_store_created ON orders (store_id, created_at DESC)',
+  // تتبّعُ الطلبِ برقمِ الجوّال (صفحةٌ عامّة بلا دخول): كان يمسحُ كلَّ طلباتِ المنصّة مع كلِّ بحث
+  "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_phone9 ON orders (RIGHT(regexp_replace(customer_phone, '\\D', '', 'g'), 9))",
+  // خصمُ الولاء، «زبائني»، ملفُّ الزبونة: طلباتُ رقمٍ واحدٍ داخلَ متجرٍ واحد
+  "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_store_phone9 ON orders (store_id, RIGHT(regexp_replace(customer_phone, '\\D', '', 'g'), 9))",
+  // صفحةُ المتجر: قطعُه بترتيبِ العرضِ نفسِه (المميّزةُ ثمّ الأحدث)
+  'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_products_store_order ON products (store_id, featured DESC, created_at DESC)',
+  // الدخولُ وإنشاءُ الحساب يقارنانِ lower(email) — فهرسُ email العاديّ لا يخدمُ هذه المقارنة
+  'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_email_lower ON users (lower(email))',
+  'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_subscribers_contact_lower ON subscribers (lower(contact))',
+  // «أعلميني عند التوفّر» وعدّادُ المنتظِرات بصفحةِ القطعة
+  'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_stockreq_product ON stock_requests (product_id)',
+  // تقييماتُ القطعةِ الأحدثُ أوّلاً (صفحةُ القطعة) — يغني عن idx_reviews_product
+  'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_reviews_product_created ON reviews (product_id, created_at DESC)',
+  // السلّاتُ المتروكة التي حان التذكيرُ بها
+  'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_abandoned_store_updated ON abandoned_checkouts (store_id, updated_at)',
+  // تنظيفُ الطلباتِ المعلّقةِ القديمة والمهامِّ المنتهية (utils/cleanup.js)
+  'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_status_created ON orders (status, created_at)',
+  'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_notifications_created ON notifications (created_at)',
+  // مكرّرٌ تماماً لقيدِ التفرّد stores_slug_key — كلُّ كتابةٍ على المتاجرِ كانت تحدّثُ فهرسين
+  'DROP INDEX CONCURRENTLY IF EXISTS idx_stores_slug',
+  'DROP INDEX CONCURRENTLY IF EXISTS idx_reviews_product',
+];
+
+async function ensureIndexes() {
+  const LOCK = 918273646;
+  let client;
+  try {
+    client = await pool.connect();
+    const got = await client.query('SELECT pg_try_advisory_lock($1) AS ok', [LOCK]);
+    if (!got.rows[0].ok) return;
+    try {
+      for (const sql of HOT_INDEXES) {
+        try { await client.query(sql); } catch (e) { console.error('⚠️ فهرس:', e.message, '—', sql.slice(0, 90)); }
+      }
+    } finally {
+      await client.query('SELECT pg_advisory_unlock($1)', [LOCK]);
+    }
+  } catch (e) {
+    console.error('⚠️ الفهارس:', e.message);
+  } finally {
+    client?.release();
+  }
+}
+
 function start() {
   app.listen(PORT, () => {
     console.log(`🚀 الخادم يعمل على المنفذ ${PORT}`);
   });
   setTimeout(() => { refreshAllPageFields().catch(() => {}); }, 20 * 1000);
+  if (process.env.NODE_ENV === 'production') setTimeout(() => { ensureIndexes().catch(() => {}); }, 15 * 1000);
   // فيديو كان قيدَ المعالجةِ حين أُعيدَ تشغيلُ الخادم — يُستأنَف (محرّكُ الوسائط)
   if (r2Enabled()) setTimeout(() => { resumePending().catch(() => {}); }, 30 * 1000);
   // مزامنة خلفية لحالات الشحنات — احتياط عن الـ webhooks (هي المصدر الفوري الأساسي).
@@ -843,6 +936,11 @@ function start() {
   // التقريرُ الأسبوعيّ للتاجرات — لا يلمسُ القاعدةَ إلّا صباحَ الأحد (utils/weeklyReport.js)
   setInterval(() => { sendWeeklyReports().catch(() => {}); }, SYNC_MS);
   setTimeout(() => { sendWeeklyReports().catch(() => {}); }, 3 * 60 * 1000);
+  // تنظيف البيانات المؤقّتة القديمة (إشعارات، مهام فيديو، سلّات متروكة...) — مرّة باليوم
+  if (process.env.NODE_ENV === 'production') {
+    setInterval(() => { cleanupOldData().catch(() => {}); }, 24 * 60 * 60 * 1000);
+    setTimeout(() => { cleanupOldData().catch(() => {}); }, 10 * 60 * 1000);
+  }
 }
 
 // تنفيذ schema.sql كاملاً عند الإقلاع.

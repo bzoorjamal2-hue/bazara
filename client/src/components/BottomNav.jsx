@@ -205,7 +205,8 @@ export default function BottomNav() {
     let alive = true;
     const load = () => api.get('/orders/new-count').then((r) => { if (alive) setNewOrders(r.data.count || 0); }).catch(() => {});
     load();
-    const id = setInterval(load, 60000);
+    // الاستطلاع فقط والتطبيق ظاهر — تبويب مخفي أو هاتف مقفول ما بيسأل الخادم عالفاضي
+    const id = setInterval(() => { if (!document.hidden) load(); }, 60000);
     const onFocus = () => load();
     window.addEventListener('focus', onFocus);
     // تحديث فوري عند تأكيد/شحن طلب من قائمة الطلبات (بدل انتظار الاستطلاع) — لا تعليق

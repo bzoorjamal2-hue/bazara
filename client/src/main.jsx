@@ -24,6 +24,7 @@ import { purgeLegacyStorage } from './utils/legacyStorage.js';
 import api from './api/client.js';
 import { startOrderQueue } from './utils/orderQueue.js';
 import { registerSW } from 'virtual:pwa-register';
+import { startErrorReporting } from './utils/errorReport.js';
 
 // نحدّد مستوى أداء الجهاز قبل أول رسمة — فتبدأ الحركات مضبوطة من اللحظة الأولى
 // (بلا وميض تأثيرات ثقيلة ثم تخفيفها)
@@ -36,6 +37,8 @@ installImageFallback();
 // طلباتٌ تعثّر حفظُها تُعاد تلقائياً حين تعود الشبكة — لا يفعل شيئاً إن كان
 // الطابور فارغاً، وهو الحال دائماً تقريباً.
 startOrderQueue(api);
+// مراقبة الأخطاء (Sentry) — لا تعمل إلّا إذا أُضيف مفتاحها VITE_SENTRY_DSN
+startErrorReporting();
 import { AuthProvider } from './context/AuthContext.jsx';
 import { CartProvider } from './context/CartContext.jsx';
 import { WishlistProvider } from './context/WishlistContext.jsx';

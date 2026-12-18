@@ -22,6 +22,7 @@
     "@fontsource/inter": "^5.2.8",
     "@fontsource/playfair-display": "^5.2.8",
     "@fontsource/tajawal": "^5.2.7",
+    "@sentry/browser": "^8.55.2",
     "axios": "^1.7.2",
     "framer-motion": "^12.40.0",
     "hls.js": "^1.6.16",

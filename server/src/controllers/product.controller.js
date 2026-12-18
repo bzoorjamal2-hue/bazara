@@ -27,7 +27,7 @@ export async function listMyProducts(req, res, next) {
     if (!store) return res.status(404).json({ error: 'لا يوجد متجر.' });
 
     const result = await query(
-      `SELECT * FROM products WHERE store_id = $1 ORDER BY featured DESC, created_at DESC`,
+      `SELECT * FROM products WHERE store_id = $1 ORDER BY featured DESC, created_at DESC LIMIT 2000`,
       [store.id]
     );
     res.json({ products: result.rows.map(mapOwnerProduct) });
