@@ -31,3 +31,12 @@ export async function workerAlive() {
   return alive.v;
 }
 
+
+/** العامل بيسجّل إذا ناقصه متغيّرات — تبيّن بصفحة الفحص بلا الحاجة لسجلّات Render */
+export async function reportConfig(missing) {
+  await query(
+    `INSERT INTO job_runs (name, last_run_at, host, last_error) VALUES ('__worker_config', now(), $1, $2)
+     ON CONFLICT (name) DO UPDATE SET last_run_at = now(), host = $1, last_error = $2`,
+    [HOST, missing.length ? missing.join(', ') : null]
+  ).catch(() => {});
+}
