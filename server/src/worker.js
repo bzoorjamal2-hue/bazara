@@ -37,7 +37,10 @@ async function main() {
   // القاعدة ممكن تكون نايمة (Neon) أو لسّا بتقوم — نحاول لحدّ ما تردّ
   for (let i = 0; ; i++) {
     try { await ensureJobTable(); break; } catch (e) {
-      console.error('⏳ العامل بيستنّى القاعدة:', e.message);
+      // رسالة pg ممكن تكون فاضية (AggregateError لما ما في رابط فيحاول localhost) — نوضّح السبب
+      let host = '';
+      try { host = new URL(process.env.DATABASE_URL || '').hostname; } catch { host = ''; }
+      console.error(`⏳ العامل بيستنّى القاعدة — DATABASE_URL ${process.env.DATABASE_URL ? `موجود (المضيف: ${host || 'رابط غير صالح'})` : 'مش موجود!'} — الخطأ: ${e.code || ''} ${e.message || e.errors?.[0]?.message || String(e)}`);
       await new Promise((r) => setTimeout(r, Math.min(30_000, 2000 * 2 ** i)));
     }
   }
