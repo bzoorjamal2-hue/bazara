@@ -26,21 +26,16 @@ import notificationRoutes from './routes/notification.routes.js';
 import storyRoutes from './routes/story.routes.js';
 import siteRoutes from './routes/site.routes.js';
 import opostRoutes from './routes/opost.routes.js';
-import { syncAllConnectedStores } from './controllers/opost.controller.js';
-import { notifyAbandonedCheckouts } from './controllers/abandoned.controller.js';
-import { sendWeeklyReports } from './utils/weeklyReport.js';
-import { cleanupOldData } from './utils/cleanup.js';
 import epsRoutes from './routes/eps.routes.js';
-import { epsWebhook, syncAllEpsStores } from './controllers/eps.controller.js';
+import { epsWebhook } from './controllers/eps.controller.js';
 import goboxRoutes from './routes/gobox.routes.js';
-import { goboxWebhook, syncAllGoboxStores } from './controllers/gobox.controller.js';
+import { goboxWebhook } from './controllers/gobox.controller.js';
 import instagramRoutes from './routes/instagram.routes.js';
 import botRoutes from './routes/bot.routes.js';
 import adsRoutes from './routes/ads.routes.js';
 import printRoutes from './routes/print.routes.js';
 import mediaRoutes from './routes/media.routes.js';
-import { resumePending } from './utils/mediaWorker.js';
-import { r2Enabled } from './utils/r2.js';
+import { ensureJobTable, startScheduler, jobsStatus } from './jobs/scheduler.js';
 import { recomputeDepartments } from './utils/department.js';
 import { verifyWebhook, receiveWebhook, igLoginRedirect, igCallback, igChoose } from './controllers/instagram.controller.js';
 import { refreshPageFields } from './config/instagram.js';
@@ -186,6 +181,7 @@ app.get('/api/health/full', async (_req, res) => {
     memoryMB: { rss: Math.round(mem.rss / 1048576), heap: Math.round(mem.heapUsed / 1048576) },
     uptimeMin: Math.round((Date.now() - BOOTED_AT) / 60000),
     version: (process.env.RENDER_GIT_COMMIT || '').slice(0, 7) || undefined,
+    ...(db === 'ok' ? await jobsStatus() : {}), // العامل المنفصل حيّ؟ وآخر تشغيل لكلّ مهمّة
   });
 });
 app.get('/api/csrf', getCsrfToken);
@@ -822,7 +818,7 @@ END $$;`,
     // متى وصلَ المتجرَ آخرُ تقريرٍ أسبوعيّ — حارسُ «مرّة بالأسبوع» (utils/weeklyReport.js)
     "ALTER TABLE stores ADD COLUMN IF NOT EXISTS weekly_report_at TIMESTAMPTZ;",
     // محرّكُ الوسائط: طابورُ معالجةِ الفيديو بالقاعدةِ لا بالذاكرة — إعادةُ تشغيلِ الخادمِ
-    // بمنتصفِ مهمّةٍ لا تُضيّعُها (utils/mediaWorker.js ← resumePending)
+    // بمنتصفِ مهمّةٍ لا تُضيّعُها (utils/mediaWorker.js ← recoverStaleVideos)
     `CREATE TABLE IF NOT EXISTS media_jobs (
       id VARCHAR(32) PRIMARY KEY,
       src_key TEXT NOT NULL,
@@ -916,31 +912,12 @@ function start() {
   });
   setTimeout(() => { refreshAllPageFields().catch(() => {}); }, 20 * 1000);
   if (process.env.NODE_ENV === 'production') setTimeout(() => { ensureIndexes().catch(() => {}); }, 15 * 1000);
-  // فيديو كان قيدَ المعالجةِ حين أُعيدَ تشغيلُ الخادم — يُستأنَف (محرّكُ الوسائط)
-  if (r2Enabled()) setTimeout(() => { resumePending().catch(() => {}); }, 30 * 1000);
-  // مزامنة خلفية لحالات الشحنات — احتياط عن الـ webhooks (هي المصدر الفوري الأساسي).
-  // مهمّ لتوفير حوسبة Neon المجانية: كل تشغيلة توقظ القاعدة (Neon ينام بلا نشاط)، فكل
-  // 10 دقائق كان يبقيها صاحية ~نصف الوقت ويستنزف الحد الشهري. رفعناها للافتراضي 30
-  // دقيقة (قابل للضبط عبر BG_SYNC_MINUTES) — تبقى الحالات محدّثة عبر الـwebhooks لحظياً،
-  // والمزامنة مجرّد شبكة أمان أندر. النتيجة: هبوط كبير في ساعات الحوسبة.
-  const SYNC_MS = Math.max(5, Number(process.env.BG_SYNC_MINUTES) || 30) * 60 * 1000;
-  setInterval(() => { syncAllConnectedStores().catch(() => {}); }, SYNC_MS);
-  setTimeout(() => { syncAllConnectedStores().catch(() => {}); }, 45 * 1000); // تشغيلة أولى بعد الإقلاع
-  setInterval(() => { syncAllEpsStores().catch(() => {}); }, SYNC_MS);
-  setTimeout(() => { syncAllEpsStores().catch(() => {}); }, 60 * 1000);
-  setInterval(() => { syncAllGoboxStores().catch(() => {}); }, SYNC_MS);
-  setTimeout(() => { syncAllGoboxStores().catch(() => {}); }, 75 * 1000);
-  // إشعار المالك عن السلات المتروكة الجديدة — أندر أيضاً لتوفير الحوسبة (تأخير مقبول)
-  setInterval(() => { notifyAbandonedCheckouts().catch(() => {}); }, SYNC_MS);
-  setTimeout(() => { notifyAbandonedCheckouts().catch(() => {}); }, 2 * 60 * 1000);
-  // التقريرُ الأسبوعيّ للتاجرات — لا يلمسُ القاعدةَ إلّا صباحَ الأحد (utils/weeklyReport.js)
-  setInterval(() => { sendWeeklyReports().catch(() => {}); }, SYNC_MS);
-  setTimeout(() => { sendWeeklyReports().catch(() => {}); }, 3 * 60 * 1000);
-  // تنظيف البيانات المؤقّتة القديمة (إشعارات، مهام فيديو، سلّات متروكة...) — مرّة باليوم
-  if (process.env.NODE_ENV === 'production') {
-    setInterval(() => { cleanupOldData().catch(() => {}); }, 24 * 60 * 60 * 1000);
-    setTimeout(() => { cleanupOldData().catch(() => {}); }, 10 * 60 * 1000);
-  }
+  // المهام الخلفية (فيديو، مزامنة التوصيل، السلّات المتروكة، التقرير الأسبوعي، التنظيف) صارت
+  // بعامل منفصل (src/worker.js). الخادم هون احتياط بس: بيشغّلها فقط إذا ما في عامل حيّ،
+  // وكلّ مهمّة محجوزة بالقاعدة فما بتتكرّر (src/jobs/scheduler.js).
+  ensureJobTable()
+    .catch((e) => console.error('⚠️ جدول المهام:', e.message))
+    .finally(() => startScheduler('web'));
 }
 
 // تنفيذ schema.sql كاملاً عند الإقلاع.

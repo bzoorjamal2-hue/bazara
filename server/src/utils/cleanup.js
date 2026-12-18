@@ -15,7 +15,7 @@ const RULES = [
   ['notifications', `read_at IS NOT NULL AND created_at < now() - interval '60 days'`],
   ['notifications', `created_at < now() - interval '180 days'`],
   // مهام معالجة الفيديو المنتهية (نجحت أو فشلت) بعد أسبوعين — الفيديو نفسه يبقى على R2
-  ['media_jobs', `status IN ('done', 'failed') AND updated_at < now() - interval '14 days'`],
+  ['media_jobs', `status IN ('done', 'error') AND updated_at < now() - interval '14 days'`],
   // سلّات متروكة لم تكتمل خلال شهر — ما عاد إلها فائدة
   ['abandoned_checkouts', `updated_at < now() - interval '30 days'`],
   // ستوريز انتهت صلاحيتها من أكثر من أسبوع (ما بتظهر لحدا أصلاً)
