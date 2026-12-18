@@ -23,7 +23,7 @@ import { r2Enabled } from '../utils/r2.js';
 import { reportError } from '../instrument.js';
 import { HOST, HEARTBEAT, workerAlive } from './heartbeat.js';
 
-export { beat, clearBeat, workerAlive } from './heartbeat.js';
+export { beat, clearBeat, workerAlive, reportConfig } from './heartbeat.js';
 
 // مزامنة الشحنات احتياط للـ webhooks (هي الطريق اللحظي) — نادرة لتوفير حوسبة Neon
 const SYNC_MIN = Math.max(5, Number(process.env.BG_SYNC_MINUTES) || 30);
@@ -109,9 +109,12 @@ export async function jobsStatus() {
     `SELECT name, last_run_at, last_ok_at, last_ms, last_error, host FROM job_runs ORDER BY name`
   ).catch(() => ({ rows: [] }));
   const hb = r.rows.find((x) => x.name === HEARTBEAT);
+  const cfg = r.rows.find((x) => x.name === '__worker_config');
   return {
     worker: hb && Date.now() - new Date(hb.last_run_at).getTime() < 90_000 ? 'alive' : 'absent (الخادم الرئيسي بيشغّل المهام)',
-    jobs: r.rows.filter((x) => x.name !== HEARTBEAT).map((x) => ({
+    // العامل موجود بس ناقصه متغيّرات (آخر ١٠ دقايق) — بيبيّن شو ناقص بالزبط
+    ...(cfg?.last_error && Date.now() - new Date(cfg.last_run_at).getTime() < 10 * 60_000 ? { workerMissing: cfg.last_error } : {}),
+    jobs: r.rows.filter((x) => !x.name.startsWith('__')).map((x) => ({
       name: x.name, lastRun: x.last_run_at, lastOk: x.last_ok_at, ms: x.last_ms, error: x.last_error || undefined, host: x.host,
     })),
   };
