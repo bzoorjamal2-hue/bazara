@@ -180,9 +180,6 @@ export default function Home() {
         <HomeHero banners={data ? data.homeBanners : persistedBanners || []} />
       )}
 
-      {/* بطاقة تنزيل التطبيق (تظهر إن كان قابلاً للتثبيت وغير مثبّت) */}
-      <InstallApp />
-
       {/* تصفّح حسب الفئة */}
       <Reveal>
         <section className="bz-band bz-sec-gap">
@@ -342,6 +339,11 @@ export default function Home() {
           </section>
         </Reveal>
       )}
+
+      {/* بطاقة تنزيل التطبيق (تظهر إن كان قابلاً للتثبيت وغير مثبّت). كانت تحتَ
+          السلايدر مباشرةً فتدفعُ الفئاتِ والقطعَ لتحتِ أوّلِ شاشة — الزائرةُ جاءت
+          لترى ملابس، والدعوةُ للتثبيت تستحقُّها بعد أن أعجبَها ما رأت. */}
+      <InstallApp />
 
       {/* نشرة بازارا — قبل شريط المزايا مباشرةً بآخر الصفحة */}
       <Reveal><NewsletterBox /></Reveal>

@@ -9,6 +9,7 @@ import { departmentOf, platformCategoryOf, loadPlatformExtra, normDept } from '.
 // انتهاءَ المهلة.
 import { clearCatalog } from '../utils/salesAgent.js';
 import { clearPublicCache } from '../middleware/cache.js';
+import { describeProduct, visionEnabled } from '../utils/productVision.js';
 
 async function getUserStore(userId) {
   const r = await query('SELECT id, slug, custom_categories FROM stores WHERE user_id = $1', [userId]);
@@ -317,4 +318,25 @@ export function mapProduct(p) {
     storeGaId: p.store_ga_id || '',
     createdAt: p.created_at,
   };
+}
+
+// «منتجٌ من صورة» — اقتراحُ الاسمِ والوصفِ والفئةِ والألوانِ من صورةِ القطعة.
+// لا يحفظُ شيئاً: يعبّئُ النموذجَ والتاجرةُ تراجعُ ثمّ تحفظ.
+export async function aiFillProduct(req, res, next) {
+  try {
+    const store = await getUserStore(req.user.id);
+    if (!store) return res.status(404).json({ error: 'لا يوجد متجر.' });
+    if (!visionEnabled()) return res.status(503).json({ error: 'الميزة غير مفعّلة حالياً.' });
+    const { imageUrl, categories, lang } = req.body || {};
+    if (!imageUrl) return res.status(400).json({ error: 'ارفعي صورة القطعة أوّلاً.' });
+    try {
+      const out = await describeProduct({ imageUrl, categories, lang });
+      res.json(out);
+    } catch (e) {
+      if (e.status === 400) return res.status(400).json({ error: 'الصورة لازم تكون مرفوعة على بازارا.' });
+      if (e.status === 413) return res.status(413).json({ error: 'الصورة كبيرة كثير.' });
+      console.warn('⚠️ منتج من صورة فشل:', e.message);
+      res.status(502).json({ error: 'ما قدرنا نقرأ الصورة هسّا. جرّبي كمان شوي.' });
+    }
+  } catch (err) { next(err); }
 }

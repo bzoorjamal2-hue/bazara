@@ -838,7 +838,12 @@
       "dept": "Department",
       "deptTip": "Clothing, shoes or accessories. The department sets which categories appear below, the sizes available for the item, and where it shows in your store’s tabs.",
       "deptHint_shoes": "Shoe sizes 35–46 appear when you add colors below. You can add finer categories (heels, sneakers, sandals) from Store settings → Categories.",
-      "deptHint_accessories": "Accessories are one size. You can add finer categories (bags, watches, jewelry) from Store settings → Categories."
+      "deptHint_accessories": "Accessories are one size. You can add finer categories (bags, watches, jewelry) from Store settings → Categories.",
+      "aiFill": "Fill details from photo",
+      "aiBusy": "Reading the photo…",
+      "aiHint": "AI writes the name and description and picks the category — you review and save.",
+      "aiDone": "Done ✨ Review the name and description and edit if needed.",
+      "aiColors": "Colors we spotted — tap to add:"
     },
     "heroNewOrders_one": "1 new order",
     "heroNewOrders_other": "{{count}} new orders",
