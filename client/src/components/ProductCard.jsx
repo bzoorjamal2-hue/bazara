@@ -297,7 +297,7 @@ export default function ProductCard({ product, index = 0, whatsapp = '', priceDr
         {/* نظرة سريعة — تفتح نافذة بدون مغادرة الصفحة */}
         <button
           onClick={onQuickView}
-          className="bz-card-ctl absolute end-2 top-[3.25rem] z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/60 active:scale-90"
+          className="bz-card-ctl absolute end-2 top-[3.25rem] z-10 hidden h-9 w-9 items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/60 active:scale-90 md:flex"
           aria-label={t('product.quickView')}
           title={t('product.quickView')}
         >
@@ -330,13 +330,15 @@ export default function ProductCard({ product, index = 0, whatsapp = '', priceDr
             وسطَ الصورة — وأكثرُ قطعِ المتجرِ لها فيديو، فتصيرُ الشبكةُ أربعاً
             وعشرينَ دائرةً سوداءَ تُنافسُ الفساتينَ على النظر. أصغرُ وأخفُّ،
             وتكبرُ عندَ المرورِ حينَ تصيرُ مقصودة. */}
+        {/* على الجوال صارت شارةً صغيرةً بالزاوية: لمسُ البطاقةِ يفتحُ القطعة، فالدائرةُ
+            بالوسطِ كانت توحي بزرٍّ لا يعمل وتُغطّي وجهَ القطعة. والعينُ (نظرة سريعة)
+            للكمبيوتر فقط — على الجوال تكرارٌ لزرِّ السلّة الذي يفتحُها أصلاً. */}
         {product.videoUrl && (
-          <span className="pointer-events-none absolute inset-0 z-[2] flex items-center justify-center">
-            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-black/35 ring-1 ring-white/40 transition duration-300 group-hover:scale-110 group-hover:bg-black/55">
-              <svg viewBox="0 0 24 24" className="h-4 w-4 translate-x-[1px] fill-white/90 drop-shadow" aria-hidden="true">
-                <path d="M8 5v14l11-7z" />
-              </svg>
-            </span>
+          <span className={`pointer-events-none absolute z-[2] flex h-6 items-center gap-1 rounded-full bg-black/45 px-2 text-[10px] font-bold text-white/95 ring-1 ring-white/25 ${rank > 0 || product.saleEndsAt ? 'start-2 top-10' : 'bottom-3 start-2.5'}`}>
+            <svg viewBox="0 0 24 24" className="h-3 w-3 fill-white/95" aria-hidden="true">
+              <path d="M8 5v14l11-7z" />
+            </svg>
+            {t('product.video', 'فيديو')}
           </span>
         )}
 

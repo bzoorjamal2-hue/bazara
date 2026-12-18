@@ -107,6 +107,36 @@ export default function ProductForm({ initial, onClose, onSaved }) {
   const draftKey = `product:${initial?.id || 'new'}`;
   useDraft(draftKey, form, (draft) => setForm((cur) => ({ ...cur, ...draft })));
   const [colorInput, setColorInput] = useState('');
+  // «منتجٌ من صورة»: الذكاءُ يقترحُ الاسمَ والوصفَ والفئةَ من الصورةِ الرئيسيّة.
+  // يعبّئُ الفارغَ ويستبدلُ ما اقترحَه هو سابقاً، ولا يمسُّ ما كتبَته التاجرةُ بيدِها.
+  const [ai, setAi] = useState({ busy: false, colors: [], note: '', err: '' });
+  const aiFill = async () => {
+    if (!form.imageUrl || ai.busy) return;
+    setAi({ busy: true, colors: [], note: '', err: '' });
+    try {
+      const { data } = await api.post('/products/ai-fill', {
+        imageUrl: form.imageUrl,
+        categories: allCats.filter((c) => enabled.includes(c.dept) || c.dept === dept).map((c) => ({ value: c.value, label: c.label })),
+        lang: i18n.language,
+      });
+      setForm((f) => ({
+        ...f,
+        name: !f.name.trim() || f.name === ai.lastName ? (data.name || f.name) : f.name,
+        description: !f.description.trim() || f.description === ai.lastDesc ? (data.description || f.description) : f.description,
+        category: data.category && allCats.some((c) => c.value === data.category) ? data.category : f.category,
+      }));
+      setAi({
+        busy: false,
+        colors: (data.colors || []).filter((c) => !form.colorStock[c]),
+        note: t('dashboard.product.aiDone', 'تمّ ✨ راجعي الاسم والوصف وعدّلي إذا بدك.'),
+        err: '',
+        lastName: data.name,
+        lastDesc: data.description,
+      });
+    } catch (err) {
+      setAi({ busy: false, colors: [], note: '', err: getErrorMessage(err, t('errors.generic')) });
+    }
+  };
   useScrollLock(true); // تجميد الخلفية أثناء فتح نموذج المنتج
 
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
@@ -255,6 +285,43 @@ export default function ProductForm({ initial, onClose, onSaved }) {
             <Field label={t('dashboard.product.image')} tip={t('dashboard.product.imageTip')} icon={<CameraIcon className="h-4 w-4" />} required>
               <ImageInput value={form.imageUrl} onChange={(v) => setForm({ ...form, imageUrl: v })} />
             </Field>
+            {form.imageUrl && (
+              <div className="rounded-xl border border-gold-400/25 bg-gold-400/[0.06] p-3">
+                <button
+                  type="button"
+                  onClick={aiFill}
+                  disabled={ai.busy}
+                  className="btn-primary flex w-full items-center justify-center gap-2 text-sm disabled:opacity-60"
+                >
+                  {ai.busy ? (
+                    <><span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" /> {t('dashboard.product.aiBusy', 'عم نقرأ الصورة…')}</>
+                  ) : (
+                    <>✨ {t('dashboard.product.aiFill', 'عبّي التفاصيل من الصورة')}</>
+                  )}
+                </button>
+                {!ai.note && !ai.err && !ai.busy && (
+                  <p className="mt-2 text-center text-[11px] leading-relaxed text-stone-400">{t('dashboard.product.aiHint', 'الذكاء بيكتبلك الاسم والوصف وبيختار الفئة — إنتِ بتراجعي وبتحفظي.')}</p>
+                )}
+                {ai.note && <p className="mt-2 text-center text-xs font-bold text-emerald-300">{ai.note}</p>}
+                {ai.err && <p className="mt-2 text-center text-xs text-red-300">{ai.err}</p>}
+                {ai.colors.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+                    <span className="text-[11px] text-stone-400">{t('dashboard.product.aiColors', 'ألوان شفناها — اكبسي لإضافتها:')}</span>
+                    {ai.colors.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => { addColorVariant(c); setAi((a) => ({ ...a, colors: a.colors.filter((x) => x !== c) })); }}
+                        className="flex items-center gap-1 rounded-full border border-gold-400/30 px-2.5 py-1 text-[11px] font-bold text-stone-200 transition hover:bg-white/5"
+                      >
+                        <span className="h-3 w-3 rounded-full ring-1 ring-black/15" style={{ background: colorToCss(c) || 'transparent' }} aria-hidden="true" />
+                        ＋ {c}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             <Field
               label={t('dashboard.product.gallery')}
               tip={t('dashboard.product.galleryTip')}
