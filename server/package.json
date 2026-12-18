@@ -10,7 +10,9 @@
     "db:init": "node src/config/initDb.js",
     "db:seed": "node src/seed.js",
     "check:bot": "node src/scripts/checkSalesBot.mjs",
-    "smoke:bot": "node src/scripts/smokeBot.mjs"
+    "smoke:bot": "node src/scripts/smokeBot.mjs",
+    "worker": "node src/worker.js",
+    "loadtest": "node scripts/loadtest.mjs"
   },
   "engines": {
     "node": ">=18.0.0"

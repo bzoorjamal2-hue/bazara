@@ -8,9 +8,11 @@
 // وفيديو الآيفون مصوَّرٌ HDR (HLG/Dolby Vision) منذ آيفون ١٢: تحويلُه إلى ٨ بتّ بلا مطابقةِ
 // ألوانٍ يُخرجُه باهتاً رمادياً. نكشفُه من وصفِ الملفّ ونمرّرُه بـtonemap قبلَ التصغير.
 //
-// الطابورُ بقاعدةِ البيانات (media_jobs) لا بالذاكرة: إعادةُ تشغيلِ الخادمِ بمنتصفِ مهمّةٍ
-// لا تُضيّعُها — resumePending() تلتقطُها عند الإقلاع. ومهمّةٌ واحدةٌ في كلِّ وقت: خادمُ
-// Render صغير، ومهمّتانِ متوازيتانِ تُبطئانِ الاثنتين ولا تُسرّعانِ شيئاً.
+// الطابورُ بقاعدةِ البيانات (media_jobs) لا بالذاكرة، ومَن يعالجُ يحجزُ المهمّةَ بقفلِ سطرٍ
+// (FOR UPDATE SKIP LOCKED) — فالعاملُ المنفصلُ (src/worker.js) والخادمُ الرئيسيُّ (احتياطاً حين
+// يغيبُ العامل) لا يعالجانِ نفسَ الفيديو أبداً. والمعالِجُ يُحدّثُ updated_at كلَّ دقيقة؛ مهمّةٌ
+// توقّفَ نبضُها ٣ دقائق ماتَ صاحبُها (نشرٌ جديد/نفادُ ذاكرة) فتعودُ للطابور — مرّةً واحدة.
+// ومهمّةٌ واحدةٌ في كلِّ وقتٍ لكلِّ نسخة: الخادمُ صغير، ومهمّتانِ متوازيتانِ تُبطئانِ الاثنتين.
 
 import { spawn } from 'child_process';
 import crypto from 'crypto';
@@ -22,10 +24,12 @@ import { pipeline } from 'stream/promises';
 import ffmpegPath from 'ffmpeg-static';
 import { query } from '../config/db.js';
 import { signedGet, putObject, deleteObject } from './r2.js';
+import { workerAlive } from '../jobs/heartbeat.js';
 
 export const videoKey = (id, name) => `v/${id}/${name}`;
-const queue = [];
 let busy = false;
+let current = null; // معرّف الفيديو قيد المعالجة بهالنسخة (لإرجاعه للطابور عند الإيقاف)
+let stopping = false;
 
 /** يشغّلُ ffmpeg ويعيدُ stderr — مهلةٌ قصوى ١٥ دقيقة كي لا يعلقَ الطابورُ على ملفٍّ معطوب */
 function ff(args, { allowFail = false } = {}) {
@@ -86,7 +90,11 @@ export async function transcodeLocal(src, out, poster) {
 async function processJob({ id, src_key: srcKey }) {
   const tmp = (n) => path.join(os.tmpdir(), `bz-${id}-${n}`);
   const src = tmp('src'), out = tmp('720.mp4'), poster = tmp('poster.jpg');
-  await query("UPDATE media_jobs SET status = 'processing', updated_at = now() WHERE id = $1", [id]);
+  // نبضة كلّ دقيقة: "لسّا شغّالة عليه" — فلا يظنّها أحدٌ عالقة وهي تُعالَج
+  const pulse = setInterval(() => {
+    query("UPDATE media_jobs SET updated_at = now() WHERE id = $1 AND status = 'processing'", [id]).catch(() => {});
+  }, 60 * 1000);
+  current = id;
   try {
     const res = await fetch(signedGet(srcKey));
     if (!res.ok) throw new Error(`تنزيل الأصل ${res.status}`);
@@ -100,20 +108,59 @@ async function processJob({ id, src_key: srcKey }) {
     await query("UPDATE media_jobs SET status = 'done', error = NULL, updated_at = now() WHERE id = $1", [id]);
     console.log(`✓ فيديو ${id} جاهز${hdr ? ' (HDR ← SDR)' : ''} — ${(fs.statSync(out).size / 1e6).toFixed(1)}MB`);
   } catch (e) {
-    await query("UPDATE media_jobs SET status = 'error', error = $2, updated_at = now() WHERE id = $1", [id, String(e.message).slice(0, 300)]);
+    // AND processing: إذا رجّعناه للطابور وقت الإيقاف (stopVideos) ما نكتب فوقه خطأ
+    if (!stopping) await query("UPDATE media_jobs SET status = 'error', error = $2, updated_at = now() WHERE id = $1 AND status = 'processing'", [id, String(e.message).slice(0, 300)]);
     console.error(`⚠️ فيديو ${id}:`, e.message);
   } finally {
+    clearInterval(pulse);
+    current = null;
     for (const f of [src, out, poster]) fs.rm(f, { force: true }, () => {});
   }
 }
 
-async function drain() {
-  if (busy) return;
+/** يحجز أقدم فيديو بالانتظار — نسختان لا تأخذان نفس الفيديو أبداً */
+async function claimNext() {
+  const r = await query(
+    `UPDATE media_jobs SET status = 'processing', updated_at = now()
+      WHERE id = (SELECT id FROM media_jobs WHERE status = 'queued'
+                   ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
+      RETURNING id, src_key`
+  );
+  return r.rows[0] || null;
+}
+
+/** يعالج كلّ ما بالانتظار، واحداً واحداً. استدعاؤه وهو شغّال لا يفعل شيئاً */
+export async function drainVideos() {
+  if (busy || stopping) return;
   busy = true;
   try {
-    while (queue.length) await processJob(queue.shift());
+    let job;
+    while (!stopping && (job = await claimNext())) await processJob(job);
+  } catch (e) {
+    console.error('⚠️ طابور الفيديو:', e.message);
   } finally {
     busy = false;
+  }
+}
+
+/**
+ * مهمّةٌ توقّفَ نبضُها (صاحبُها ماتَ بنشرٍ أو بنفادِ ذاكرة) تعودُ للطابور مرّةً واحدة.
+ * والي رجعت مرّة وماتت ثانيةً هي نفسُها الي بتُسقطُ المعالِج — تُترَكُ خطأً كي لا تُسقطَه للأبد.
+ */
+export async function recoverStaleVideos() {
+  const stale = "status = 'processing' AND updated_at < now() - interval '3 minutes'";
+  await query(`UPDATE media_jobs SET status = 'error', error = 'أوقفَت المعالِجَ مرّتين — لم تُستأنَف', updated_at = now()
+               WHERE ${stale} AND error = 'resumed'`);
+  const r = await query(`UPDATE media_jobs SET status = 'queued', error = 'resumed', updated_at = now()
+                         WHERE ${stale} RETURNING id`);
+  if (r.rowCount) console.log(`↻ استئنافُ ${r.rowCount} فيديو انقطعت معالجته`);
+}
+
+/** إيقاف نظيف (SIGTERM وقت النشر): ما في فيديو جديد، والحالي يرجع للطابور فوراً لنسخة ثانية */
+export async function stopVideos() {
+  stopping = true;
+  if (current) {
+    await query("UPDATE media_jobs SET status = 'queued', updated_at = now() WHERE id = $1 AND status = 'processing'", [current]).catch(() => {});
   }
 }
 
@@ -143,29 +190,11 @@ export async function enqueueVideo(id, srcKey, userId) {
      ON CONFLICT (id) DO NOTHING RETURNING id`,
     [id, srcKey, String(userId || '')]
   );
-  if (r.rowCount) { queue.push({ id, src_key: srcKey }); drain(); }
+  // العامل المنفصل بيلتقطه خلال ثوانٍ. إذا ما في عامل حيّ — نعالجه هون مثل قبل
+  if (r.rowCount && !(await workerAlive())) drainVideos();
 }
 
 export async function jobStatus(id) {
   const r = await query('SELECT status, error FROM media_jobs WHERE id = $1', [id]);
   return r.rows[0] || null;
-}
-
-/**
- * عند الإقلاع: ما انقطعَ بإعادةِ تشغيلٍ يُستأنَف — مرّةً واحدة.
- * مهمّةٌ «قيدَ المعالجة» عند الإقلاعِ إمّا قطعَها نشرٌ جديد، أو هي نفسُها أسقطَت الخادم (نفادُ ذاكرة).
- * والثانيةُ لو استُؤنفَت بلا حدٍّ لأسقطَته ثانيةً وثالثةً والموقعُ كلُّه واقف. فنَسِمُها بـ«resumed»
- * عند الاستئناف، ومن وُجدَت موسومةً وما زالت عالقةً فقد أسقطَته مرّتين: تُترَكُ خطأً.
- */
-export async function resumePending() {
-  await query(`UPDATE media_jobs SET status = 'error', error = 'أوقفَت الخادمَ مرّتين — لم تُستأنَف', updated_at = now()
-               WHERE status = 'processing' AND error = 'resumed'`).catch(() => {});
-  const r = await query(`UPDATE media_jobs SET error = 'resumed' WHERE status IN ('queued','processing')
-                         RETURNING id, src_key, created_at`)
-    .catch(() => ({ rows: [] }));
-  if (!r.rows.length) return;
-  r.rows.sort((a, b) => a.created_at - b.created_at);
-  console.log(`↻ استئنافُ ${r.rows.length} فيديو قيدَ المعالجة`);
-  queue.push(...r.rows);
-  drain();
 }
