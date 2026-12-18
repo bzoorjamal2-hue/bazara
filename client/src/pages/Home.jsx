@@ -14,7 +14,7 @@ import OffersBar from '../components/OffersBar.jsx';
 import { getRecent, productThumb } from '../utils/recentlyViewed.js';
 import { productPath } from '../utils/links.js';
 import { getCache, setCache, getStale } from '../utils/apiCache.js';
-import { cldThumb, cldVideoCrop, heroVideoShape, heroVideoAllowed, heroCrop } from '../utils/cloudinary.js';
+import { cldThumb, cldVideoPoster, cldVideoCrop, heroVideoShape, heroVideoAllowed, heroCrop } from '../utils/cloudinary.js';
 import { ForwardIcon, BoltIcon, FireIcon, SparkleIcon } from '../components/icons.jsx';
 import CategoryGrid from '../components/CategoryGrid.jsx';
 import FloatingWhatsApp from '../components/FloatingWhatsApp.jsx';
@@ -177,7 +177,7 @@ export default function Home() {
       {loading && !data && !(persistedBanners?.length) ? (
         <div className="bz-homehero skeleton" style={{ minHeight: "min(74svh, 620px)" }} />
       ) : (
-        <HomeHero banners={data ? data.homeBanners : persistedBanners || []} />
+        <HomeHero banners={data ? data.homeBanners : persistedBanners || []} products={data ? [...(data.featured || []), ...(data.products || [])] : []} />
       )}
 
       {/* تصفّح حسب الفئة */}
@@ -465,7 +465,38 @@ function HomeCategoryView({ cat, onHome, custom = [] }) {
 }
 
 // سلايدر الـ Hero للصفحة الرئيسية: شريحة ثابتة + شريحتين, تحريك تلقائي + سحب باللمس
-function HomeHero({ banners = [] }) {
+// فسيفساءُ قطعٍ حقيقيّةٍ خلفَ الشريحةِ الافتراضيّة: كانت لوحاً حبريّاً بكلامٍ فقط —
+// أوّلُ ما تراه الزائرةُ متجرَ أزياءٍ بلا قطعةٍ واحدة. والآن صورُ القطعِ المعروضةِ
+// فعلاً، معتّمةً ليُقرأَ النصُّ فوقَها، وتتحرّكُ ببطءٍ شديد.
+function heroTiles(products) {
+  const seen = new Set();
+  const out = [];
+  for (const p of products || []) {
+    // أكثرُ القطعِ فيديو بلا صورة — فلقطةُ الفيديو تقومُ مقامَها
+    const raw = p && (p.imageUrl || (Array.isArray(p.images) && p.images[0]));
+    const img = raw ? cldThumb(raw, 480) : (p && p.videoUrl ? cldVideoPoster(p.videoUrl, 480) : '');
+    if (!img || seen.has(img)) continue;
+    seen.add(img);
+    out.push(img);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function HeroMosaic({ imgs, eager }) {
+  return (
+    <div className="bz-hero-mosaic absolute inset-0 -z-10" aria-hidden="true">
+      {imgs.map((src, k) => (
+        <span key={src + k}>
+          <img src={src} alt="" loading={eager ? 'eager' : 'lazy'} decoding="async" style={{ animationDelay: `${-k * 2.5}s` }} />
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function HomeHero({ banners = [], products = [] }) {
+  const tiles = useMemo(() => heroTiles(products), [products]);
   // شكلُ الفيديو (عرضٌ ونسبةٌ وجودة) يُحسَبُ مرّةً: تغييرُه أثناءَ العرضِ يُعيدُ
   // تحميلَ الفيديو من أوّلِه
   const [vs] = useState(heroVideoShape);
@@ -764,7 +795,12 @@ function HomeHero({ banners = [] }) {
             return (
               <div key={idx} className="w-full shrink-0" dir="rtl">
                 <div className={`bz-homehero-slide bz-hero-plate ${idx === i ? 'bz-hero-active' : ''}`}>
-                  <div className="pointer-events-none absolute -top-12 start-1/4 h-44 w-44 animate-float rounded-full bg-white/[0.06] blur-3xl" />
+                  {tiles.length >= 3 ? (
+                    // كلُّ شريحةٍ تبدأُ من قطعٍ مختلفة: الدورانُ لا يُعيدُ نفسَ الصورِ الستّ
+                    <HeroMosaic eager={idx === 0} imgs={Array.from({ length: 6 }, (_, k) => tiles[(idx * 3 + k) % tiles.length])} />
+                  ) : (
+                    <div className="pointer-events-none absolute -top-12 start-1/4 h-44 w-44 animate-float rounded-full bg-white/[0.06] blur-3xl" />
+                  )}
                   <p className="bz-hero-el bz-kicker mb-4 text-[11px] font-semibold uppercase text-[#BEBAB4] sm:text-xs">{s.eyebrow}</p>
                   <h1 className="bz-hero-el font-display text-3xl font-extrabold leading-tight text-[#F6F5F3] sm:text-5xl lg:text-6xl">
                     {s.title}
