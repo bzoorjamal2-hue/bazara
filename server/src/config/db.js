@@ -10,7 +10,10 @@ const { Pool } = pg;
 // (يعامل prefer/require/verify-ca كـ verify-full). Neon يتطلّب SSL، وrejectUnauthorized:false
 // يقبل شهادته. تحذير أمني عابر لا يؤثّر على العمل، لكن إزالته تُبقي اللوق نظيفاً.
 const rawUrl = process.env.DATABASE_URL || '';
-const useSsl = process.env.PGSSL === 'true' || /sslmode=(require|prefer|verify-ca|verify-full)/i.test(rawUrl);
+// ‏Neon يرفض أيّ اتصال بلا SSL — فرابطه يفعّل SSL تلقائياً حتى لو نسي أحدٌ PGSSL (العامل المنفصل مثلاً)
+const useSsl = process.env.PGSSL === 'true'
+  || /sslmode=(require|prefer|verify-ca|verify-full)/i.test(rawUrl)
+  || /\.neon\.tech\b/i.test(rawUrl || process.env.PGHOST || '');
 const stripSslMode = (url) => {
   try { const u = new URL(url); u.searchParams.delete('sslmode'); return u.toString(); } catch { return url; }
 };
