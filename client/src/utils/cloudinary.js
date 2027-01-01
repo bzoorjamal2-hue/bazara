@@ -25,7 +25,7 @@ function bzPoster(url) {
 }
 // غلافٌ صغيرٌ (‎WebP بعرضِ ٤٨٠) للبطاقاتِ والقوائم: ربعُ حجمِ الكبير. يصنعُه العاملُ مع كلِّ فيديو،
 // وللقديمِ يُكمِّلُه مرّةً واحدة. وإن غابَ لأيِّ سببٍ فـinstallPosterFallback يعيدُ الكبير.
-export const SMALL_POSTER = 'poster-480.webp';
+export const SMALL_POSTER = 'poster-s.webp';
 function bzPosterSmall(url) {
   const m = BZ_VID.exec(String(url || ''));
   return m ? `${m[1]}${SMALL_POSTER}` : '';
