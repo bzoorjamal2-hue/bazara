@@ -7,7 +7,9 @@ import {
   callbackSignatureOk, confirmPlatformPayment,
   buildSplitPayout, isPaymentSuccess,
 } from '../config/paytabs.js';
-import { evaluateCoupon, withLiveUsage, couponStillWithinLimit, COUPON_MAXED_MSG } from './coupon.controller.js';
+import { evaluateCoupon, withLiveUsage, couponStillWithinLimit, couponCustomerCheck, COUPON_MAXED_MSG, COUPON_REASON_MSG } from './coupon.controller.js';
+import { saleState } from '../utils/price.js';
+import { normalizeCategory } from '../utils/category.js';
 import { clearAbandoned } from './abandoned.controller.js';
 import { sendMail, isMailConfigured } from '../utils/mail.js';
 import { newOrderEmail, escHtml } from '../utils/emailTemplates.js';
@@ -91,6 +93,14 @@ async function restoreStock(orderItems, q = query) {
 // كان يُقبَلُ فيُفسدُ الإحصاءاتِ ولوحةَ التاجرة. ولا يُسأَلُ المخزونُ لحظةَ الطلب.
 const MAX_QTY = 50;     // لكلِّ سطر
 const MAX_LINES = 40;   // أسطرُ الطلبِ الواحد
+
+/** سطورُ الطلبِ كما يراها الكوبون: الفئةُ والسعرُ الحيُّ وهل عليها عرض */
+function couponLines(orderItems, rows) {
+  return orderItems.map((it) => {
+    const p = rows.find((x) => x.id === it.id);
+    return { id: String(it.id), category: normalizeCategory(p?.category), price: it.price, qty: it.qty, onSale: p ? saleState(p).onSale : false };
+  });
+}
 
 /** يرفضُ سلّةً فوقَ الحدود قبلَ أيِّ استعلام — يعيدُ رسالةَ الخطأ أو '' */
 function cartLimitError(items) {
@@ -195,7 +205,7 @@ export async function checkout(req, res, next) {
   try {
     const ids = items.map((i) => i.id);
     const r = await query(
-      'SELECT id, name, price, cost, store_id, stock, size_stock, color_stock FROM products WHERE id = ANY($1::uuid[]) AND hidden_at IS NULL',
+      'SELECT id, name, price, old_price, sale_ends_at, category, cost, store_id, stock, size_stock, color_stock FROM products WHERE id = ANY($1::uuid[]) AND hidden_at IS NULL',
       [ids]
     );
     if (r.rows.length === 0) return res.status(400).json({ error: 'منتجات غير صالحة.' });
@@ -229,8 +239,9 @@ export async function checkout(req, res, next) {
       const p = r.rows.find((x) => x.id === i.id);
       if (!p) return null;
       const qty = Math.max(1, parseInt(i.qty, 10) || 1);
-      subtotal += Number(p.price) * qty;
-      return { id: p.id, name: p.name, price: Number(p.price), qty, size: i.size || '', color: i.color || '', cost: p.cost != null ? Number(p.cost) : null };
+      const { price } = saleState(p); // عرضٌ انتهى وقتُه يعودُ بسعرِه الأصليّ كما تراه الزبونة
+      subtotal += price * qty;
+      return { id: p.id, name: p.name, price, qty, size: i.size || '', color: i.color || '', cost: p.cost != null ? Number(p.cost) : null };
     }).filter(Boolean);
     if (orderItems.length === 0 || subtotal <= 0) return res.status(400).json({ error: 'طلب غير صالح.' });
     const outOfStock = stockError(orderItems, r.rows);
@@ -246,16 +257,20 @@ export async function checkout(req, res, next) {
     const couponCode = String(req.body?.coupon?.code || '').trim().toUpperCase();
     let discount = 0;
     let appliedCoupon = '';
+    let freeShipCoupon = false; // كوبونُ «توصيل مجّاني»
     if (couponCode) {
       const cr = await query('SELECT * FROM coupons WHERE store_id = $1 AND code = $2', [storeId, couponCode]);
-      const ev = evaluateCoupon(await withLiveUsage(storeId, cr.rows[0]), subtotal);
-      if (ev.ok) { discount = ev.discount; appliedCoupon = cr.rows[0].code; }
-      // كوبونٌ خلصَ عددُه بين فتحِ السلّةِ والطلب: نقولُ ذلك بدل أن يمرَّ الطلبُ بسعرٍ كاملٍ بصمت
-      else if (ev.reason === 'maxed') return res.status(409).json({ error: COUPON_MAXED_MSG });
+      const ev = evaluateCoupon(await withLiveUsage(storeId, cr.rows[0]), { subtotal, lines: couponLines(orderItems, r.rows) });
+      // كوبونٌ لا يصلحُ لهذه السلّة أو لهذه الزبونة: نقولُ السببَ بدل أن يمرَّ الطلبُ بسعرٍ كاملٍ بصمت
+      if (!ev.ok) return res.status(409).json({ error: COUPON_REASON_MSG[ev.reason] || COUPON_REASON_MSG.invalid });
+      const cc = await couponCustomerCheck(storeId, cr.rows[0], phone);
+      if (!cc.ok) return res.status(409).json({ error: COUPON_REASON_MSG[cc.reason] });
+      discount = ev.discount; appliedCoupon = cr.rows[0].code; freeShipCoupon = ev.freeShipping;
     }
 
     const freeOver = Math.max(0, Number(store.free_shipping_over) || 0);
     if (freeOver > 0 && Math.max(0, subtotal - discount) >= freeOver) deliveryFee = 0;
+    if (freeShipCoupon) deliveryFee = 0;
     const total = Math.max(0, subtotal - discount) + deliveryFee;
 
     // البطاقةُ تحملُ ثمنَ البضاعةِ وحدَه — ورسومُ التوصيلِ تُدفَعُ نقداً للمندوب.
@@ -275,7 +290,7 @@ export async function checkout(req, res, next) {
         cityName, areaName, (customer?.address || '').trim(), (customer?.notes || '').trim().slice(0, 500), deliveryFee,
         appliedCoupon, discount]
     );
-    if (appliedCoupon && !(await couponStillWithinLimit(storeId, appliedCoupon))) {
+    if (appliedCoupon && !(await couponStillWithinLimit(storeId, appliedCoupon, phone))) {
       await query('DELETE FROM orders WHERE id = $1', [orderRes.rows[0].id]);
       return res.status(409).json({ error: COUPON_MAXED_MSG });
     }
@@ -371,7 +386,7 @@ export async function createCodOrder(req, res, next) {
     // نحسب الإجمالي من قاعدة البيانات (لا نثق بأسعار العميل) ونتأكد أن المنتجات من متجر واحد
     const ids = items.map((i) => i.id);
     // المخفيّةُ عن الزبائن لا تُطلَب ولو بقيت بسلّةٍ قديمة — تسقطُ كالمحذوفة
-    const r = await query('SELECT id, name, price, cost, store_id, stock, size_stock, color_stock FROM products WHERE id = ANY($1::uuid[]) AND hidden_at IS NULL', [ids]);
+    const r = await query('SELECT id, name, price, old_price, sale_ends_at, category, cost, store_id, stock, size_stock, color_stock FROM products WHERE id = ANY($1::uuid[]) AND hidden_at IS NULL', [ids]);
     if (r.rows.length === 0) return res.status(400).json({ error: 'منتجات غير صالحة.' });
 
     const storeId = r.rows[0].store_id;
@@ -385,8 +400,9 @@ export async function createCodOrder(req, res, next) {
         const p = r.rows.find((x) => x.id === i.id);
         if (!p) return null;
         const qty = Math.max(1, parseInt(i.qty, 10) || 1);
-        subtotal += Number(p.price) * qty;
-        return { id: p.id, name: p.name, price: Number(p.price), qty, size: i.size || '', color: i.color || '', cost: p.cost != null ? Number(p.cost) : null };
+        const { price } = saleState(p); // عرضٌ انتهى وقتُه يعودُ بسعرِه الأصليّ كما تراه الزبونة
+        subtotal += price * qty;
+        return { id: p.id, name: p.name, price, qty, size: i.size || '', color: i.color || '', cost: p.cost != null ? Number(p.cost) : null };
       })
       .filter(Boolean);
     if (orderItems.length === 0 || subtotal <= 0) return res.status(400).json({ error: 'طلب غير صالح.' });
@@ -409,12 +425,15 @@ export async function createCodOrder(req, res, next) {
     const couponCode = String(req.body?.coupon?.code || customer?.couponCode || '').trim().toUpperCase();
     let discount = 0;
     let appliedCoupon = '';
+    let freeShipCoupon = false; // كوبونُ «توصيل مجّاني»
     if (couponCode) {
       const cr = await query('SELECT * FROM coupons WHERE store_id = $1 AND code = $2', [storeId, couponCode]);
-      const ev = evaluateCoupon(await withLiveUsage(storeId, cr.rows[0]), subtotal);
-      if (ev.ok) { discount = ev.discount; appliedCoupon = cr.rows[0].code; }
-      // كوبونٌ خلصَ عددُه بين فتحِ السلّةِ والطلب: نقولُ ذلك بدل أن يمرَّ الطلبُ بسعرٍ كاملٍ بصمت
-      else if (ev.reason === 'maxed') return res.status(409).json({ error: COUPON_MAXED_MSG });
+      const ev = evaluateCoupon(await withLiveUsage(storeId, cr.rows[0]), { subtotal, lines: couponLines(orderItems, r.rows) });
+      // كوبونٌ لا يصلحُ لهذه السلّة أو لهذه الزبونة: نقولُ السببَ بدل أن يمرَّ الطلبُ بسعرٍ كاملٍ بصمت
+      if (!ev.ok) return res.status(409).json({ error: COUPON_REASON_MSG[ev.reason] || COUPON_REASON_MSG.invalid });
+      const cc = await couponCustomerCheck(storeId, cr.rows[0], phone);
+      if (!cc.ok) return res.status(409).json({ error: COUPON_REASON_MSG[cc.reason] });
+      discount = ev.discount; appliedCoupon = cr.rows[0].code; freeShipCoupon = ev.freeShipping;
     }
 
     // عرض الفلاش (خصم متجر مؤقّت على كل شي) — أولوية بعد الكوبون، لا يُجمع مع غيره.
@@ -477,6 +496,7 @@ export async function createCodOrder(req, res, next) {
     // شحن مجاني فوق مبلغ (بعد الخصم) إن فعّله المتجر
     const freeOver = Math.max(0, Number(dsettings.free_shipping_over) || 0);
     if (freeOver > 0 && Math.max(0, subtotal - discount) >= freeOver) deliveryFee = 0;
+    if (freeShipCoupon) deliveryFee = 0;
 
     const total = Math.max(0, subtotal - discount) + deliveryFee;
     const reference = 'BZ-' + crypto.randomBytes(5).toString('hex').toUpperCase();
@@ -489,7 +509,7 @@ export async function createCodOrder(req, res, next) {
         appliedCoupon, discount, referralCode, idemKey]
     );
     // الكوبونُ المحدودُ يُعادُ فحصُه وهذا الطلبُ محسوبٌ معه (لا يمرُّ طلبانِ متزامنانِ فوقَ الحدّ)
-    if (appliedCoupon && appliedCoupon !== 'FLASH' && !(await couponStillWithinLimit(storeId, appliedCoupon))) {
+    if (appliedCoupon && appliedCoupon !== 'FLASH' && !(await couponStillWithinLimit(storeId, appliedCoupon, phone))) {
       await query('DELETE FROM orders WHERE id = $1', [ins.rows[0].id]);
       return res.status(409).json({ error: COUPON_MAXED_MSG });
     }

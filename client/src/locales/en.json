@@ -689,7 +689,13 @@
     "invalid": "Invalid code.",
     "expired": "This code has expired.",
     "maxed": "This code has reached its limit.",
-    "min": "Minimum order of ₪{{total}} to use this code."
+    "min": "Minimum order of ₪{{total}} to use this code.",
+    "notStarted": "This coupon hasn't started yet.",
+    "scope": "This coupon doesn't cover the items in your cart.",
+    "minItems": "This coupon needs at least {{count}} eligible items.",
+    "perCustomer": "You've already used this coupon.",
+    "firstOrder": "This coupon is for first orders only.",
+    "freeShipping": "Free delivery"
   },
   "checkout": {
     "title": "Card payment",

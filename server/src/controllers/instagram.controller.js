@@ -1,3 +1,4 @@
+import { saleState } from '../utils/price.js';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { query } from '../config/db.js';
@@ -438,7 +439,8 @@ async function recordBotMessage(convId, mid, text) {
 const money = (n) => Math.round(Number(n) * 100) / 100;
 
 function agreedUnit(product, offer, bot) {
-  const base = money(Number(product.price));
+  // السعرُ الحيّ: عرضٌ انتهى وقتُه يعودُ بسعرِه الأصليّ (كما يراه الموقع)
+  const base = money(saleState(product).price);
   if (!offer || String(offer.productId || '') !== String(product.id)) return base;
   const asked = money(Number(offer.price));
   if (!Number.isFinite(asked) || asked <= 0 || asked > base) return base;
@@ -453,7 +455,7 @@ async function createChatOrder(store, conv, order, customerId, { offer = null, b
   // طلباً آخرَ فيُخصَمَ آخرُ ما بقي، أو تحذفَ النمرةَ بيدِها. هذا آخرُ حاجزٍ قبلَ
   // أن يصيرَ الوعدُ طلباً مسجَّلاً — وما بعدَه زبونةٌ تنتظرُ قطعةً غيرَ موجودة.
   const p = (await query(
-    `SELECT id, name, price, cost, stock, size_stock, color_stock, store_id
+    `SELECT id, name, price, old_price, sale_ends_at, cost, stock, size_stock, color_stock, store_id
        FROM products WHERE id = $1 AND store_id = $2 AND hidden_at IS NULL`,
     [order.product.id, store.id]
   )).rows[0];

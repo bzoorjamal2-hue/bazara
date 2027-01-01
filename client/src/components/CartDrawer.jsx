@@ -229,6 +229,31 @@ export default function CartDrawer() {
       .catch(() => setReferral(null));
   }, [open, storeSlug]);
 
+  // الكوبونُ المطبَّقُ يُعادُ فحصُه متى تغيّرت السلّةُ أو اكتملَ رقمُ الجوّال: خصمٌ على فئةٍ
+  // بعينِها يتغيّرُ بإضافةِ قطعةٍ أو حذفِها، وكوبونُ «مرّة لكلّ زبونة» لا يُعرَفُ قبلَ الرقم.
+  const cartKey = items.map((i) => `${i.id}:${i.qty}`).join(',');
+  const phoneKey = isValidMobile(cust.phone) ? normalizePhone(cust.phone) : '';
+  useEffect(() => {
+    if (!coupon?.code || !storeSlug) return undefined;
+    let dead = false;
+    api.post('/public/coupon/validate', {
+      slug: storeSlug, code: coupon.code, subtotal: total,
+      items: items.map((i) => ({ id: i.id, qty: i.qty })), phone: phoneKey,
+    }).then((r) => {
+      if (dead) return;
+      if (r.data.valid) setCoupon({ code: r.data.code, discount: r.data.discount, freeShipping: Boolean(r.data.freeShipping) });
+      else {
+        setCoupon(null);
+        const why = r.data.reason;
+        setCouponMsg(why === 'minItems' ? t('coupon.minItems', { count: r.data.minItems })
+          : why === 'min' ? t('coupon.min', { total: r.data.minTotal })
+          : ['expired', 'maxed', 'notStarted', 'scope', 'perCustomer', 'firstOrder'].includes(why) ? t(`coupon.${why}`) : t('coupon.invalid'));
+      }
+    }).catch(() => {});
+    return () => { dead = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cartKey, phoneKey]);
+
   if (!open) return null;
 
   const close = () => {
@@ -264,7 +289,8 @@ export default function CartDrawer() {
     : 0;
   const discount = coupon ? coupon.discount : (flashDiscount || refDiscount || loyaltyDiscount);
   const afterDiscount = Math.max(0, total - discount);
-  const freeShip = freeOver > 0 && afterDiscount >= freeOver;
+  // كوبونُ «توصيل مجاني» يلغي الأجرة كما يلغيها حدُّ الشحنِ المجّانيّ
+  const freeShip = (freeOver > 0 && afterDiscount >= freeOver) || Boolean(coupon?.freeShipping);
   const delivery = freeShip ? 0 : (pickedLoc ? pickedLoc.fee : 0);
   const grand = afterDiscount + delivery;
 
@@ -274,15 +300,22 @@ export default function CartDrawer() {
     if (!code) return;
     setCouponBusy(true); setCouponMsg('');
     try {
-      const r = await api.post('/public/coupon/validate', { slug: storeSlug, code, subtotal: total });
+      // القطعُ والرقمُ يذهبانِ مع الكود: الكوبونُ قد يشملُ فئاتٍ أو قطعاً بعينِها، أو يكونُ مرّةً
+      // لكلِّ زبونة — والخادمُ يحسبُ الخصمَ على المشمولِ وحدَه بأسعارِ القاعدة
+      const r = await api.post('/public/coupon/validate', {
+        slug: storeSlug, code, subtotal: total,
+        items: items.map((i) => ({ id: i.id, qty: i.qty })),
+        phone: isValidMobile(cust.phone) ? normalizePhone(cust.phone) : '',
+      });
       if (r.data.valid) {
-        setCoupon({ code: r.data.code, discount: r.data.discount });
+        setCoupon({ code: r.data.code, discount: r.data.discount, freeShipping: Boolean(r.data.freeShipping) });
         setCouponMsg('');
       } else {
         setCoupon(null);
-        const reason = r.data.reason === 'min' ? t('coupon.min', { total: r.data.minTotal })
-          : r.data.reason === 'expired' ? t('coupon.expired')
-          : r.data.reason === 'maxed' ? t('coupon.maxed')
+        const why = r.data.reason;
+        const reason = why === 'min' ? t('coupon.min', { total: r.data.minTotal })
+          : why === 'minItems' ? t('coupon.minItems', { count: r.data.minItems })
+          : ['expired', 'maxed', 'notStarted', 'scope', 'perCustomer', 'firstOrder'].includes(why) ? t(`coupon.${why}`)
           : t('coupon.invalid');
         setCouponMsg(reason);
       }
@@ -1003,7 +1036,7 @@ export default function CartDrawer() {
                         <h3 className="mb-2 flex items-center gap-1.5 text-sm font-bold text-gold-200"><TicketIcon className="h-4 w-4 shrink-0" /> {t('coupon.title')}</h3>
                         {coupon ? (
                           <div className="flex items-center justify-between rounded-2xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-2.5">
-                            <span className="flex items-center gap-1 text-sm font-semibold text-emerald-300"><CheckIcon className="h-4 w-4 shrink-0" /> {coupon.code} — −{t('common.currency')}{discount.toFixed(2)}</span>
+                            <span className="flex items-center gap-1 text-sm font-semibold text-emerald-300"><CheckIcon className="h-4 w-4 shrink-0" /> {coupon.code} — {coupon.freeShipping ? t('coupon.freeShipping') : `−${t('common.currency')}${discount.toFixed(2)}`}</span>
                             <button onClick={removeCoupon} className="text-xs text-stone-400 hover:text-red-300">{t('coupon.remove')}</button>
                           </div>
                         ) : (
