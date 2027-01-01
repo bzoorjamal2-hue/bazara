@@ -4,12 +4,13 @@ import { query, withTransaction } from '../config/db.js';
 import { isLahzaConfigured, initializeTransaction, verifyTransaction, PAY_CURRENCY } from '../config/lahza.js';
 import {
   createPlatformPayment, queryPlatformTransaction, isPlatformPaytabsConfigured,
+  callbackSignatureOk, confirmPlatformPayment,
   buildSplitPayout, isPaymentSuccess,
 } from '../config/paytabs.js';
-import { evaluateCoupon } from './coupon.controller.js';
+import { evaluateCoupon, withLiveUsage, couponStillWithinLimit, COUPON_MAXED_MSG } from './coupon.controller.js';
 import { clearAbandoned } from './abandoned.controller.js';
 import { sendMail, isMailConfigured } from '../utils/mail.js';
-import { newOrderEmail } from '../utils/emailTemplates.js';
+import { newOrderEmail, escHtml } from '../utils/emailTemplates.js';
 import { notifyUser } from '../utils/notify.js';
 // تأكيدُ الطلبِ يخصمُ المخزون، وكتالوجُ البائعةِ الآليّةِ مكشوفٌ دقيقتين —
 // فنمسحُه هنا كي لا تعرضَ نمرةً باعتْها التاجرةُ للتوّ.
@@ -41,7 +42,7 @@ async function notifyOwnerNewOrder(storeId, info) {
 
     if (!isMailConfigured() || !row.email) return;
     const rows = (info.items || [])
-      .map((i) => `<li>${i.name}${i.color ? ` - ${i.color}` : ''}${i.size ? ` (${i.size})` : ''} ×${i.qty} — ₪${(i.price * i.qty).toFixed(2)}</li>`)
+      .map((i) => `<li>${escHtml(i.name)}${i.color ? ` - ${escHtml(i.color)}` : ''}${i.size ? ` (${escHtml(i.size)})` : ''} ×${escHtml(i.qty)} — ₪${(Number(i.price) * Number(i.qty)).toFixed(2)}</li>`)
       .join('');
     await sendMail({
       to: row.email,
@@ -83,6 +84,50 @@ async function decrementStock(orderItems, q = query) {
 // يعيد الكميات للمخزون (عند إلغاء طلب سبق أن خُصم)
 async function restoreStock(orderItems, q = query) {
   for (const it of orderItems || []) await q(STOCK_SQL, stockArgs(it, 1));
+}
+
+// ── حدودُ الطلب والمخزون ────────────────────────────────────────────────────
+// الكمّيةُ السالبةُ أو الصفرُ كانت تصيرُ ١ (صحيح)، لكن لا سقفَ أعلى: طلبٌ بمئةِ ألفِ قطعةٍ
+// كان يُقبَلُ فيُفسدُ الإحصاءاتِ ولوحةَ التاجرة. ولا يُسأَلُ المخزونُ لحظةَ الطلب.
+const MAX_QTY = 50;     // لكلِّ سطر
+const MAX_LINES = 40;   // أسطرُ الطلبِ الواحد
+
+/** يرفضُ سلّةً فوقَ الحدود قبلَ أيِّ استعلام — يعيدُ رسالةَ الخطأ أو '' */
+function cartLimitError(items) {
+  if (items.length > MAX_LINES) return `الطلب فيه قطع كتير — الحدّ ${MAX_LINES} صنف بالطلب الواحد.`;
+  for (const i of items) {
+    const q = parseInt(i?.qty, 10);
+    if (Number.isFinite(q) && q > MAX_QTY) return `أقصى كمية للقطعة الواحدة ${MAX_QTY}.`;
+  }
+  return '';
+}
+
+// المتوفّرُ لقطعةٍ بلونِها ونمرتِها — الأدقُّ أوّلاً (لون×نمرة ← نمرة ← عامّ)، ولا حدَّ إن لم يُحدَّد مخزون
+function availableFor(p, size, color) {
+  const cs = p.color_stock && typeof p.color_stock === 'object' ? p.color_stock : {};
+  const ss = p.size_stock && typeof p.size_stock === 'object' ? p.size_stock : {};
+  if (size && color && cs[color] && typeof cs[color] === 'object' && cs[color][size] != null) return Number(cs[color][size]) || 0;
+  if (size && ss[size] != null) return Number(ss[size]) || 0;
+  if (p.stock != null) return Number(p.stock) || 0;
+  return Infinity;
+}
+
+/** أوّلُ قطعةٍ طُلِبَ منها فوقَ المتوفّر — رسالةٌ بالاسمِ والعدد، أو '' */
+function stockError(orderItems, rows) {
+  const want = new Map();
+  for (const it of orderItems) {
+    const k = `${it.id}|${it.size}|${it.color}`;
+    want.set(k, { it, qty: (want.get(k)?.qty || 0) + it.qty });
+  }
+  for (const { it, qty } of want.values()) {
+    const p = rows.find((x) => x.id === it.id);
+    if (!p) continue;
+    const left = availableFor(p, String(it.size || ''), String(it.color || ''));
+    if (qty > left) {
+      return left > 0 ? `من «${it.name}» متوفّر ${left} بس.` : `«${it.name}» خلصت كمّيتها.`;
+    }
+  }
+  return '';
 }
 
 // ── حساب الربح ────────────────────────────────────────────────────────────────
@@ -138,6 +183,8 @@ export async function checkout(req, res, next) {
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'السلة فارغة.' });
   }
+  const limitErr = cartLimitError(items);
+  if (limitErr) return res.status(400).json({ error: limitErr });
   const name = (customer?.name || '').trim();
   const phone = normalizeMobile(customer?.phone);
   if (!name || !phone) return res.status(400).json({ error: 'الاسم ورقم الهاتف مطلوبان.' });
@@ -148,7 +195,7 @@ export async function checkout(req, res, next) {
   try {
     const ids = items.map((i) => i.id);
     const r = await query(
-      'SELECT id, name, price, cost, store_id FROM products WHERE id = ANY($1::uuid[]) AND hidden_at IS NULL',
+      'SELECT id, name, price, cost, store_id, stock, size_stock, color_stock FROM products WHERE id = ANY($1::uuid[]) AND hidden_at IS NULL',
       [ids]
     );
     if (r.rows.length === 0) return res.status(400).json({ error: 'منتجات غير صالحة.' });
@@ -186,6 +233,8 @@ export async function checkout(req, res, next) {
       return { id: p.id, name: p.name, price: Number(p.price), qty, size: i.size || '', color: i.color || '', cost: p.cost != null ? Number(p.cost) : null };
     }).filter(Boolean);
     if (orderItems.length === 0 || subtotal <= 0) return res.status(400).json({ error: 'طلب غير صالح.' });
+    const outOfStock = stockError(orderItems, r.rows);
+    if (outOfStock) return res.status(409).json({ error: outOfStock });
 
     // رسوم التوصيل + كوبون/خصم (نفس منطق COD)
     let cityName = String(customer?.city || '').trim();
@@ -199,8 +248,10 @@ export async function checkout(req, res, next) {
     let appliedCoupon = '';
     if (couponCode) {
       const cr = await query('SELECT * FROM coupons WHERE store_id = $1 AND code = $2', [storeId, couponCode]);
-      const ev = evaluateCoupon(cr.rows[0], subtotal);
+      const ev = evaluateCoupon(await withLiveUsage(storeId, cr.rows[0]), subtotal);
       if (ev.ok) { discount = ev.discount; appliedCoupon = cr.rows[0].code; }
+      // كوبونٌ خلصَ عددُه بين فتحِ السلّةِ والطلب: نقولُ ذلك بدل أن يمرَّ الطلبُ بسعرٍ كاملٍ بصمت
+      else if (ev.reason === 'maxed') return res.status(409).json({ error: COUPON_MAXED_MSG });
     }
 
     const freeOver = Math.max(0, Number(store.free_shipping_over) || 0);
@@ -224,6 +275,10 @@ export async function checkout(req, res, next) {
         cityName, areaName, (customer?.address || '').trim(), (customer?.notes || '').trim().slice(0, 500), deliveryFee,
         appliedCoupon, discount]
     );
+    if (appliedCoupon && !(await couponStillWithinLimit(storeId, appliedCoupon))) {
+      await query('DELETE FROM orders WHERE id = $1', [orderRes.rows[0].id]);
+      return res.status(409).json({ error: COUPON_MAXED_MSG });
+    }
 
     // عمولةُ المنصّةِ على الطلب — صفرٌ افتراضاً، فدخلُنا من الاشتراكِ لا منها.
     // تُحسَبُ على المخصومِ فعلاً لا على قيمةِ الطلب: لا يُقتطَعُ نصيبٌ من مالٍ
@@ -301,6 +356,8 @@ export async function createCodOrder(req, res, next) {
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'السلة فارغة.' });
   }
+  const limitErr = cartLimitError(items);
+  if (limitErr) return res.status(400).json({ error: limitErr });
   const name = (customer?.name || '').trim();
   // رقم الموبايل: نوحّده لصيغة محليّة (05XXXXXXXX) ونرفض أي شكل ثاني — أوبتيموس لا
   // يقبل رقماً أطول أو أقصر من ١٠ خانات ولا المقدّمات الدوليّة (00970 / +972 …)
@@ -314,7 +371,7 @@ export async function createCodOrder(req, res, next) {
     // نحسب الإجمالي من قاعدة البيانات (لا نثق بأسعار العميل) ونتأكد أن المنتجات من متجر واحد
     const ids = items.map((i) => i.id);
     // المخفيّةُ عن الزبائن لا تُطلَب ولو بقيت بسلّةٍ قديمة — تسقطُ كالمحذوفة
-    const r = await query('SELECT id, name, price, cost, store_id FROM products WHERE id = ANY($1::uuid[]) AND hidden_at IS NULL', [ids]);
+    const r = await query('SELECT id, name, price, cost, store_id, stock, size_stock, color_stock FROM products WHERE id = ANY($1::uuid[]) AND hidden_at IS NULL', [ids]);
     if (r.rows.length === 0) return res.status(400).json({ error: 'منتجات غير صالحة.' });
 
     const storeId = r.rows[0].store_id;
@@ -333,6 +390,8 @@ export async function createCodOrder(req, res, next) {
       })
       .filter(Boolean);
     if (orderItems.length === 0 || subtotal <= 0) return res.status(400).json({ error: 'طلب غير صالح.' });
+    const outOfStock = stockError(orderItems, r.rows);
+    if (outOfStock) return res.status(409).json({ error: outOfStock });
 
     // رسوم التوصيل تُحسب على الخادم من مدينة الزبون وشرائح المتجر الثلاث (لا نثق برقم
     // الواجهة). الشحن المجاني يُطبَّق بعد الخصم.
@@ -352,8 +411,10 @@ export async function createCodOrder(req, res, next) {
     let appliedCoupon = '';
     if (couponCode) {
       const cr = await query('SELECT * FROM coupons WHERE store_id = $1 AND code = $2', [storeId, couponCode]);
-      const ev = evaluateCoupon(cr.rows[0], subtotal);
+      const ev = evaluateCoupon(await withLiveUsage(storeId, cr.rows[0]), subtotal);
       if (ev.ok) { discount = ev.discount; appliedCoupon = cr.rows[0].code; }
+      // كوبونٌ خلصَ عددُه بين فتحِ السلّةِ والطلب: نقولُ ذلك بدل أن يمرَّ الطلبُ بسعرٍ كاملٍ بصمت
+      else if (ev.reason === 'maxed') return res.status(409).json({ error: COUPON_MAXED_MSG });
     }
 
     // عرض الفلاش (خصم متجر مؤقّت على كل شي) — أولوية بعد الكوبون، لا يُجمع مع غيره.
@@ -427,6 +488,11 @@ export async function createCodOrder(req, res, next) {
         cityName, areaName, (customer?.address || '').trim(), (customer?.notes || '').trim().slice(0, 500), deliveryFee,
         appliedCoupon, discount, referralCode, idemKey]
     );
+    // الكوبونُ المحدودُ يُعادُ فحصُه وهذا الطلبُ محسوبٌ معه (لا يمرُّ طلبانِ متزامنانِ فوقَ الحدّ)
+    if (appliedCoupon && appliedCoupon !== 'FLASH' && !(await couponStillWithinLimit(storeId, appliedCoupon))) {
+      await query('DELETE FROM orders WHERE id = $1', [ins.rows[0].id]);
+      return res.status(409).json({ error: COUPON_MAXED_MSG });
+    }
 
     // ملاحظة: لا نخصم المخزون ولا نرفع عدّاد الكوبون عند الإنشاء —
     // يتمّ ذلك عند تأكيد صاحب المتجر للطلب، ويُعاد عند الإلغاء (تحكّم أدق).
@@ -867,25 +933,43 @@ export async function verify(req, res, next) {
   }
 }
 
-// Paytabs server-to-server callback — يُستدعى من Paytabs بعد إتمام الدفع
+// Paytabs server-to-server callback — يُستدعى من Paytabs بعد إتمام الدفع.
+//
+// جسمُ الطلبِ لا يُصدَّق: أيُّ أحدٍ يقدرُ أن يبعثَ إلى هذا المسارِ «response_status: A»
+// برقمِ طلبِه فيصيرَ مدفوعاً بلا شيقل. فالجسمُ يُستعمَلُ لمعرفةِ أيِّ طلبٍ فقط، والحكمُ
+// لسؤالِ PayTabs من خادمِنا: عمليّةٌ مقبولة، لنفسِ المرجع، وبنفسِ المبلغ المطلوب.
 export async function paytabsCallback(req, res) {
-  const { tran_ref, cart_id, payment_result } = req.body;
+  const { tran_ref, cart_id } = req.body || {};
+  if (!isPlatformPaytabsConfigured()) return res.status(404).json({ error: 'not found' });
   if (!tran_ref || !cart_id) return res.status(400).json({ error: 'missing data' });
+  if (!callbackSignatureOk(req.rawBody, req.headers.signature)) return res.status(401).json({ error: 'bad signature' });
   try {
-    const paid = payment_result?.response_status === 'A';
-    const orderRes = await query('SELECT id, store_id, customer_name, customer_phone, city, items, total, status FROM orders WHERE reference = $1', [cart_id]);
+    const orderRes = await query(
+      'SELECT id, store_id, customer_name, customer_phone, city, items, total, delivery_fee, payment_method, status FROM orders WHERE reference = $1',
+      [String(cart_id)]
+    );
     const order = orderRes.rows[0];
     if (!order) return res.status(404).json({ error: 'order not found' });
+    if (order.status !== 'pending') return res.json({ ok: true });
 
-    if (paid && order.status === 'pending') {
-      await query("UPDATE orders SET status = 'new', tran_ref = $1 WHERE id = $2", [tran_ref, order.id]);
-      notifyOwnerNewOrder(order.store_id, { name: order.customer_name, phone: order.customer_phone, city: order.city, items: order.items, total: Number(order.total) }).catch(() => {});
-      clearAbandoned(order.store_id, order.customer_phone);
-    } else if (!paid && order.status === 'pending') {
-      await query("UPDATE orders SET status = 'failed' WHERE id = $1", [order.id]);
+    const { paid, declined } = await confirmPlatformPayment({
+      tranRef: tran_ref, cartId: cart_id, amount: paidOnline(order), currency: 'ILS',
+    });
+    if (paid) {
+      const up = await query(
+        "UPDATE orders SET status = 'new', tran_ref = $1 WHERE id = $2 AND status = 'pending' RETURNING id",
+        [String(tran_ref), order.id]
+      );
+      if (up.rows[0]) {
+        notifyOwnerNewOrder(order.store_id, { name: order.customer_name, phone: order.customer_phone, city: order.city, items: order.items, total: Number(order.total) }).catch(() => {});
+        clearAbandoned(order.store_id, order.customer_phone);
+      }
+    } else if (declined) {
+      await query("UPDATE orders SET status = 'failed' WHERE id = $1 AND status = 'pending'", [order.id]);
     }
     res.json({ ok: true });
-  } catch {
+  } catch (e) {
+    console.error('paytabs callback:', e.message);
     res.status(500).json({ error: 'internal' });
   }
 }

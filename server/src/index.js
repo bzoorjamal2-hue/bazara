@@ -6,6 +6,7 @@ import helmet from 'helmet';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
+import jwt from 'jsonwebtoken';
 import compression from 'compression';
 import morgan from 'morgan';
 import dotenv from 'dotenv';
@@ -99,12 +100,13 @@ app.use(
   })
 );
 
-// نحتفظ بالجسم الخام لِـ webhook إنستغرام فقط — للتحقق من توقيع Meta (HMAC).
-// نحصره بمسار الـ webhook حتى لا نضاعف ذاكرة كل طلب JSON عادي.
+// نحتفظ بالجسم الخام لمسارات الإشعارات الموقَّعة فقط — إنستغرام (توقيع Meta) وPayTabs
+// (ترويسة signature). نحصره بها حتى لا نضاعف ذاكرة كل طلب JSON عادي.
+const RAW_BODY_PATHS = new Set(['/api/instagram/webhook', '/api/orders/paytabs-callback', '/api/subscription/paytabs-callback']);
 app.use(express.json({
   limit: '12mb', // يتسع لصور مرفوعة (base64) بعد التصغير
   verify: (req, _res, buf) => {
-    if (req.originalUrl === '/api/instagram/webhook') req.rawBody = buf;
+    if (RAW_BODY_PATHS.has(req.originalUrl)) req.rawBody = buf;
   },
 }));
 app.use(cookieParser());
@@ -119,7 +121,13 @@ if (process.env.NODE_ENV !== 'production') app.use(morgan('dev'));
 //
 // فصار الحدُّ حدَّين: زائرٌ بلا جلسةٍ كما كان، وصاحبةُ جلسةٍ أوسعُ بما يسمحُ
 // بالتحديثِ المنتظمِ ولا يسمحُ بإساءةٍ (نحوَ طلبٍ ونصفٍ في الثانية).
-const hasSession = (req) => Boolean(req.cookies?.token || req.headers.authorization);
+// الجلسةُ الحقيقيّةُ وحدَها تفتحُ الحدَّ الأوسع: كان يكفي أيُّ كوكي اسمُه token — ولو
+// مزوّراً — ليرتفعَ الحدُّ خمسةَ أضعاف. التحقّقُ من التوقيعِ رخيص (HMAC) فلا يُثقل.
+const hasSession = (req) => {
+  const raw = req.cookies?.token || String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (!raw) return false;
+  try { jwt.verify(raw, process.env.JWT_SECRET); return true; } catch { return false; }
+};
 app.use(
   rateLimit({
     windowMs: 15 * 60 * 1000,

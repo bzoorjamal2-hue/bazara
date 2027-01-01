@@ -16,7 +16,17 @@ const uploadLimiter = rateLimit({
   message: { error: 'رفعتِ ملفات كثيرة بوقت قصير. استريحي قليلاً ثم أكملي.' },
 });
 
-router.post('/presign', uploadLimiter, optionalAuth, wrap(presignUpload));
+// الزائرُ بلا حساب (صورُ التقييمات) حدُّه أضيق بكثير: تقييمٌ فيه صورٌ قليلة، لا مئةُ صورةٍ بالساعة
+const anonUploadLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 15,
+  skip: (req) => Boolean(req.user),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'رفعتِ صور كثيرة. سجّلي دخول أو جرّبي بعد شوي.' },
+});
+
+router.post('/presign', uploadLimiter, optionalAuth, anonUploadLimiter, wrap(presignUpload));
 router.post('/video/:id/process', requireAuth, wrap(processVideo));
 router.post('/audio/:id/process', requireAuth, wrap(processAudio));
 router.get('/video/:id', wrap(videoStatus));

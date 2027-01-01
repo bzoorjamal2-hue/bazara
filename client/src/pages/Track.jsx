@@ -16,6 +16,7 @@ import { cldThumb } from '../utils/cloudinary.js';
 import { sizeLabel } from '../utils/sizes.js';
 import { buildWhatsappLink } from '../utils/whatsapp.js';
 import { printReceipt, saveReceiptImage } from '../utils/receipt.js';
+import { savedRefs, rememberRefs } from '../utils/orderRefs.js';
 
 const STEPS = ['new', 'confirmed', 'shipped', 'delivered'];
 const BADGE = {
@@ -57,6 +58,10 @@ export default function Track() {
   // رقمها يبقى بالعودة للصفحة: كانت تكتبه ثم تخرج لتتأكّد منه فترجع لحقلٍ فارغ
   const [phone, setPhone] = useSessionState('track:phone', '');
   const [orders, setOrders] = useState(null);
+  // رقمُ الطلب: مطلوبٌ مع الجوّال. يظهرُ حقلُه إن لم يحفظِ الجهازُ طلباتٍ سابقة،
+  // أو إن ردَّ الخادمُ بأنّ المحفوظَ لا يطابقُ هذا الرقم.
+  const [refInput, setRefInput] = useState('');
+  const [needRef, setNeedRef] = useState(() => savedRefs().length === 0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const { add, setOpen } = useCart();
@@ -136,9 +141,11 @@ export default function Track() {
     if (!ph.trim()) return;
     setBusy(true); setError(''); setOrders(null);
     try {
-      const r = await api.post('/public/track', { phone: ph.trim() });
+      const r = await api.post('/public/track', { phone: ph.trim(), reference: refInput.trim(), refs: savedRefs() });
       setOrders(r.data.orders);
+      rememberRefs((r.data.orders || []).map((o) => o.reference));
     } catch (err) {
+      if (err?.response?.data?.code === 'need_ref') setNeedRef(true);
       setError(getErrorMessage(err));
     } finally {
       setBusy(false);
@@ -227,6 +234,20 @@ export default function Track() {
               {busy ? '…' : t('track.search')}
             </button>
           </div>
+          {needRef && (
+            <div className="mt-2">
+              <input
+                dir="ltr"
+                autoCapitalize="characters"
+                autoComplete="off"
+                className="bz-field px-4 text-end"
+                placeholder={t('track.refPlaceholder')}
+                value={refInput}
+                onChange={(e) => setRefInput(e.target.value)}
+              />
+              <p className="mt-1.5 text-xs opacity-70">{t('track.refHint')}</p>
+            </div>
+          )}
         </form>
 
         {error && <p className="bz-err mt-4">{error}</p>}

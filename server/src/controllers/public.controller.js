@@ -232,7 +232,19 @@ export async function trackOrders(req, res, next) {
   // (idx_orders_phone9) لا مسحاً لكلِّ طلباتِ المنصّة مع كلِّ بحث
   if (phone.length < 9) return res.status(400).json({ error: 'أدخلي رقم الجوّال كاملاً.' });
   const last9 = phone.slice(-9);
+  // الرقمُ وحدَه ليس إثباتاً: أرقامُ الجوّالات معروفةٌ وتُخمَّن، وكان أيُّ أحدٍ يكتبُ رقمَ
+  // زبونةٍ فيرى اسمَها وعنوانَها وكلَّ طلباتِها. فصارَ التتبّعُ يحتاجُ رقمَ طلبٍ واحدٍ على
+  // الأقلّ لهذا الجوّال — يكتبُه الزبونُ أو يحفظُه جهازُه من طلباتِه السابقة (refs).
+  const norm = (v) => String(v || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 20);
+  const refs = [...new Set([req.body.reference, ...(Array.isArray(req.body.refs) ? req.body.refs.slice(0, 30) : [])]
+    .map(norm).filter((r) => r.length >= 6))];
+  if (!refs.length) return res.status(403).json({ code: 'need_ref', error: 'اكتبي رقم الطلب مع رقم الجوّال.' });
   try {
+    const own = await query(
+      `SELECT 1 FROM orders WHERE reference = ANY($1) AND ${PHONE9('customer_phone')} = $2 LIMIT 1`,
+      [refs, last9]
+    );
+    if (!own.rows[0]) return res.status(403).json({ code: 'need_ref', error: 'رقم الطلب ما بيطابق رقم الجوّال.' });
     const r = await query(
       `SELECT o.reference, o.status, o.items, o.total, o.delivery_fee, o.discount, o.coupon_code,
               o.created_at, o.status_at, o.payment_method, o.city, o.area, o.address, o.notes,

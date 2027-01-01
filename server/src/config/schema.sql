@@ -26,6 +26,8 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_started_at TIMESTAMPTZ;
 -- استعادة كلمة المرور
 ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token         TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_token_expires TIMESTAMPTZ;
+-- محاولاتُ إدخالِ كودِ الاسترجاعِ الحاليّ: خمسُ محاولاتٍ خاطئةٍ تُبطلُ الكود (ضدّ التخمين)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_attempts SMALLINT NOT NULL DEFAULT 0;
 
 -- جدول المتاجر (متجر واحد لكل مستخدم)
 CREATE TABLE IF NOT EXISTS stores (

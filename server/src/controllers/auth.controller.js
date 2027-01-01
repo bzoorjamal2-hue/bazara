@@ -5,7 +5,8 @@ import validator from 'validator';
 import { NEW_STORE_DEPTS, normDepts, withPlatformLinks } from '../utils/department.js';
 import pool, { query } from '../config/db.js';
 import { generateUniqueStoreSlug } from '../utils/slug.js';
-import { generateSubscriberCode, isUserActive, daysRemaining, isAdminEmail, planPeriodEnd } from '../utils/subscription.js';
+import { claimActivationCode, releaseActivationCode, CODE_ERRORS } from '../utils/activationCode.js';
+import { generateSubscriberCode, isUserActive, daysRemaining, isAdminEmail, isReservedAdminEmail, planPeriodEnd } from '../utils/subscription.js';
 import { sendMail, isMailConfigured } from '../utils/mail.js';
 import { resetCodeEmail } from '../utils/emailTemplates.js';
 import { logAdmin } from '../utils/adminLog.js';
@@ -40,6 +41,8 @@ function signToken(user) {
 // إنشاء حساب جديد + متجر خاص بالمستخدم (لا يسجّل الدخول تلقائياً)
 export async function register(req, res, next) {
   const { name, email, password, storeName, phone } = req.body;
+  // إيميلُ المديرِ لا يُفتَحُ بكلمةِ مرور: صاحبُه يدخلُ بحسابِه الموجود أو بزرّ جوجل (جوجل يثبتُ الملكيّة)
+  if (isReservedAdminEmail(email)) return res.status(409).json({ error: 'البريد الإلكتروني مستخدم مسبقاً.' });
   const client = await pool.connect();
   try {
     const existing = await client.query('SELECT id FROM users WHERE email = $1', [email]);
@@ -125,11 +128,10 @@ export async function loginWithCode(req, res, next) {
     const match = await bcrypt.compare(password, user.password_hash);
     if (!match) return res.status(401).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة.' });
 
-    // تحقّق كود التفعيل
-    const r = await query('SELECT * FROM activation_codes WHERE code = $1', [code]);
-    const c = r.rows[0];
-    if (!c) return res.status(400).json({ error: 'كود التفعيل غير صحيح.' });
-    if (c.used) return res.status(400).json({ error: 'هذا الكود مُستخدَم مسبقاً.' });
+    // صرفُ كودِ التفعيل بخطوةٍ ذرّيّة — لا يُصرَفُ الكودُ الواحدُ مرّتين بطلبينِ متزامنين
+    if (!code) return res.status(400).json({ error: 'أدخل كود التفعيل.' });
+    const c = await claimActivationCode(code, user.id);
+    if (c.error) return res.status(400).json({ error: CODE_ERRORS[c.error] });
 
     // فعّل الاشتراك: من الآن + مدة الخطة + الوقت المتبقّي (إن وُجد)
     const from = new Date();
@@ -137,11 +139,15 @@ export async function loginWithCode(req, res, next) {
     const remainingMs = cpe ? Math.max(0, cpe.getTime() - from.getTime()) : 0;
     const end = new Date(planPeriodEnd(c.plan, from).getTime() + remainingMs);
 
-    await query(
-      "UPDATE users SET subscription_status='active', subscription_plan=$1, current_period_end=$2, subscription_started_at=$3 WHERE id=$4",
-      [c.plan, end, from, user.id]
-    );
-    await query('UPDATE activation_codes SET used=true, used_by=$1, used_at=now() WHERE id=$2', [user.id, c.id]);
+    try {
+      await query(
+        "UPDATE users SET subscription_status='active', subscription_plan=$1, current_period_end=$2, subscription_started_at=$3 WHERE id=$4",
+        [c.plan, end, from, user.id]
+      );
+    } catch (e) {
+      await releaseActivationCode(c.id);
+      throw e;
+    }
 
     const token = signToken(user);
     res.cookie('token', token, cookieOptions());
@@ -269,6 +275,10 @@ export async function socialRegister(req, res, next) {
     return res.status(401).json({ error: 'انتهت مهلة التسجيل. اضغط الزرّ من جديد.' });
   }
   const { column, label } = PROVIDERS[g.provider];
+  // جوجل وحدَه يثبتُ ملكيّةَ الإيميل (email_verified). غيرُه لا يفتحُ حساباً بإيميلِ مدير.
+  if (g.provider !== 'google' && isReservedAdminEmail(g.email)) {
+    return res.status(409).json({ error: 'هذا البريد محجوز. سجّل الدخول بزرّ جوجل.' });
+  }
 
   const name = (req.body.name || g.name || '').trim().slice(0, 100) || g.email.split('@')[0];
   const client = await pool.connect();
@@ -422,6 +432,8 @@ export async function changeEmail(req, res, next) {
     const ok = await bcrypt.compare(currentPassword, r.rows[0].password_hash);
     if (!ok) return res.status(400).json({ error: 'كلمة المرور غير صحيحة.' });
 
+    // لا يُنقَلُ حسابٌ إلى إيميلِ مدير — وإلّا صارَ صاحبُه مديراً بتغييرِ خانة
+    if (isReservedAdminEmail(newEmail)) return res.status(409).json({ error: 'البريد مستخدم مسبقاً.' });
     const taken = await query('SELECT id FROM users WHERE email = $1 AND id <> $2', [newEmail, req.user.id]);
     if (taken.rows.length > 0) return res.status(409).json({ error: 'البريد مستخدم مسبقاً.' });
 
@@ -451,9 +463,9 @@ export async function forgotPassword(req, res, next) {
     }
 
     // كود من 6 أرقام صالح 15 دقيقة
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const code = String(crypto.randomInt(100000, 1000000)); // مولّدٌ آمن لا Math.random
     const expires = new Date(Date.now() + 15 * 60 * 1000);
-    await query('UPDATE users SET reset_token = $1, reset_token_expires = $2 WHERE id = $3', [
+    await query('UPDATE users SET reset_token = $1, reset_token_expires = $2, reset_attempts = 0 WHERE id = $3', [
       hashToken(code),
       expires,
       r.rows[0].id,
@@ -491,9 +503,9 @@ export async function adminSendReset(req, res, next) {
     if (r.rows.length === 0) return res.status(404).json({ error: 'لا يوجد حساب بهذا البريد.' });
     if (!isMailConfigured()) return res.status(503).json({ error: 'البريد غير مُهيّأ على الخادم.' });
 
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const code = String(crypto.randomInt(100000, 1000000)); // مولّدٌ آمن لا Math.random
     const expires = new Date(Date.now() + 15 * 60 * 1000);
-    await query('UPDATE users SET reset_token = $1, reset_token_expires = $2 WHERE id = $3', [
+    await query('UPDATE users SET reset_token = $1, reset_token_expires = $2, reset_attempts = 0 WHERE id = $3', [
       hashToken(code), expires, r.rows[0].id,
     ]);
 
@@ -529,22 +541,32 @@ export async function adminResetPassword(req, res, next) {
   }
 }
 
+const RESET_MAX_ATTEMPTS = 5;
+
 // تعيين كلمة مرور جديدة عبر التوكن
 export async function resetPassword(req, res, next) {
   const { email, token, newPassword } = req.body;
   try {
+    // كلُّ محاولةٍ تُحجَزُ أوّلاً بخطوةٍ ذرّيّةٍ ثمّ يُقارَنُ الكود: خمسُ محاولاتٍ لكلِّ كود
+    // مهما تعدّدت العناوينُ أو تزامنت الطلبات — فكودٌ من ستّةِ أرقامٍ لا يُخمَّن.
     const r = await query(
-      'SELECT id, reset_token, reset_token_expires FROM users WHERE email = $1',
-      [email]
+      `UPDATE users SET reset_attempts = reset_attempts + 1
+        WHERE email = $1 AND reset_token IS NOT NULL AND reset_token_expires > now() AND reset_attempts < $2
+        RETURNING id, reset_token, reset_attempts`,
+      [email, RESET_MAX_ATTEMPTS]
     );
     const u = r.rows[0];
-    const valid =
-      u && u.reset_token && u.reset_token === hashToken(token) && new Date(u.reset_token_expires) > new Date();
-    if (!valid) return res.status(400).json({ error: 'الرابط غير صالح أو منتهي الصلاحية.' });
+    if (!u || u.reset_token !== hashToken(String(token || ''))) {
+      // المحاولةُ الأخيرةُ الخاطئةُ تُبطلُ الكودَ نهائيّاً: اطلبي كوداً جديداً
+      if (u && u.reset_attempts >= RESET_MAX_ATTEMPTS) {
+        await query('UPDATE users SET reset_token = NULL, reset_token_expires = NULL WHERE id = $1', [u.id]);
+      }
+      return res.status(400).json({ error: 'الكود غير صحيح أو منتهي. بعد ٥ محاولات خاطئة بيبطل الكود، فاطلبي كود جديد.' });
+    }
 
     const hash = await bcrypt.hash(newPassword, SALT_ROUNDS);
     await query(
-      'UPDATE users SET password_hash = $1, reset_token = NULL, reset_token_expires = NULL WHERE id = $2',
+      'UPDATE users SET password_hash = $1, reset_token = NULL, reset_token_expires = NULL, reset_attempts = 0 WHERE id = $2',
       [hash, u.id]
     );
     res.json({ message: 'تم تعيين كلمة المرور. يمكنك تسجيل الدخول الآن.' });
