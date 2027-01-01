@@ -48,8 +48,11 @@ const widthOf = (transform) => Number(/w_(\d+)/.exec(transform)?.[1]) || 1600;
 // صورة غلاف (أول لقطة) من فيديو Cloudinary — تظهر بكل الأجهزة بما فيها iOS.
 // نبنيها من قاعدة الفيديو النظيفة حتى لا تتضارب مع تحويلات الفيديو (f_mp4/vc_h264)
 // التي كانت تُنتج رابطاً معطوباً (صورة سوداء/علامة استفهام).
-export function cldVideoPoster(url, width = 500) {
-  return bzPoster(url) || cldFrom(url, `f_auto,q_auto,w_${width},c_limit`) || '';
+// عرضٌ صغيرٌ صريح (مصغّرةُ قائمةٍ أو صفّ) ← الغلافُ الصغير؛ وبلا عرضٍ (غلافُ مشغّلِ الفيديو
+// بصفحةِ القطعةِ والريلز) ← الكبير.
+export function cldVideoPoster(url, width) {
+  return (width && width <= 500 ? bzPosterSmall(url) : bzPoster(url))
+    || cldFrom(url, `f_auto,q_auto,w_${width || 500},c_limit`) || '';
 }
 
 // يبني تحويلاً على مصدرٍ من كلاوديناري صورةً كان أو فيديو.
