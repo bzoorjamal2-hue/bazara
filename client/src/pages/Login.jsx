@@ -168,12 +168,13 @@ export default function Login() {
               <Field
                 type="text"
                 dir="ltr"
-                inputMode="numeric"
-                maxLength={6}
-                className="text-center text-2xl font-bold tracking-[0.5em]"
-                placeholder="••••••"
+                autoCapitalize="characters"
+                autoComplete="one-time-code"
+                maxLength={10}
+                className="text-center text-2xl font-bold tracking-[0.3em]"
+                placeholder="••••••••"
                 value={code}
-                onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10))}
               />
             </div>
           )}

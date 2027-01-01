@@ -365,7 +365,7 @@
     "registeredDesc": "Log in now to access your store and dashboard.",
     "expiredTitle": "Your subscription has expired ⏳",
     "expiredDesc": "To sign in again, contact the admin and pay, then enter the renewal code you receive below.",
-    "renewCodeLabel": "Renewal code (6 digits)",
+    "renewCodeLabel": "Renewal code",
     "renewBtn": "Renew & sign in",
     "emailHint": "The email you signed up with, or your phone number.",
     "emailHint2": "Order alerts and your password-reset code go here — make sure it is right.",
@@ -653,7 +653,9 @@
     "askStore": "Ask about this order",
     "askMsg": "Hello, I have a question about order {{ref}}",
     "unpaidTitle": "Awaiting payment",
-    "unpaidHint": "The card payment was not completed, so preparation has not started. You can place the order again from the button below."
+    "unpaidHint": "The card payment was not completed, so preparation has not started. You can place the order again from the button below.",
+    "refPlaceholder": "Order number — e.g. BZ-1A2B3C4D5E",
+    "refHint": "Find it in your confirmation message or receipt. We ask for it so nobody can see your orders from your phone number alone."
   },
   "push": {
     "title": "Order push notifications",

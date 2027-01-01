@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -157,4 +158,36 @@ export function queryPlatformTransaction(tranRef) {
 // التحقّق من صلاحيّة حالة الدفع: A = مقبول
 export function isPaymentSuccess(result) {
   return result?.payment_result?.response_status === 'A';
+}
+
+// توقيعُ إشعارِ PayTabs: ترويسةُ signature = HMAC-SHA256 للجسمِ الخامِ بمفتاحِ الخادم.
+// يُرفَضُ الإشعارُ إن حملَ توقيعاً لا يطابق. ولا يُكتفى بالتوقيعِ وحدَه: الحكمُ
+// النهائيُّ لسؤالِ البوّابةِ نفسِها (confirmPlatformPayment) — فالجسمُ وحدَه لا يُصدَّق.
+export function callbackSignatureOk(rawBody, signature) {
+  const key = process.env.PAYTABS_SERVER_KEY;
+  if (!signature) return true;              // غيابُه لا يكفي للقبول: السؤالُ التالي يحسم
+  if (!key || !rawBody) return false;
+  const want = crypto.createHmac('sha256', key).update(rawBody).digest('hex');
+  const got = String(signature).trim().toLowerCase();
+  return got.length === want.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(want));
+}
+
+/**
+ * حكمُ البوّابةِ على إشعارٍ وصلَنا: نسألُ PayTabs من خادمِنا عن رقمِ العمليّة،
+ * ولا نقبلُ «مدفوع» إلّا إن كانت العمليّةُ مقبولةً، ولنفسِ المرجع، وبنفسِ المبلغِ والعملة.
+ * هكذا لا يقدرُ أحدٌ أن يبعثَ جسماً مزوّراً فيصيرَ طلبُه مدفوعاً بلا شيقل.
+ * @returns {{ paid: boolean, declined: boolean }}
+ *   declined = البوّابةُ نفسُها قالت إنّ عمليّةَ هذا المرجعِ رُفضت (لا لمجرّدِ جسمٍ يدّعي ذلك)
+ */
+export async function confirmPlatformPayment({ tranRef, cartId, amount, currency }) {
+  if (!tranRef || !isPlatformPaytabsConfigured()) return { paid: false, declined: false };
+  const r = await queryPlatformTransaction(String(tranRef));
+  const sameCart = String(r?.cart_id || '') === String(cartId);
+  const sameMoney = Math.abs(Number(r?.cart_amount ?? r?.tran_total) - Number(amount)) < 0.01;
+  const sameCurrency = !currency || String(r?.cart_currency || '').toUpperCase() === String(currency).toUpperCase();
+  const status = r?.payment_result?.response_status;
+  return {
+    paid: sameCart && status === 'A' && sameMoney && sameCurrency,
+    declined: sameCart && Boolean(status) && status !== 'A',
+  };
 }

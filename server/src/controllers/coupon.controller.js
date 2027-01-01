@@ -20,6 +20,39 @@ function mapCoupon(c) {
   };
 }
 
+// الاستعمالاتُ الجارية: used_count لا يزيدُ إلّا عند تأكيدِ التاجرةِ للطلب، فكان كوبونٌ
+// «لعشرةِ أشخاص» يصلحُ لمئةِ طلبٍ ما دامت معلّقة. فنعدُّ معه الطلباتِ التي أخذته ولم
+// تُؤكَّدْ بعد: «جديد» كلُّها، و«بانتظارِ الدفع» الحديثةُ فقط (ساعتان — ما تُرِكَ عند البنك
+// لا يحجزُ الكوبونَ للأبد).
+const IN_FLIGHT = `status = 'new' OR (status = 'pending' AND created_at > now() - interval '2 hours')`;
+
+/** كوبونٌ بعدّادِه الفعليّ: المؤكَّدُ + الجاري — يُمرَّرُ لـ evaluateCoupon */
+export async function withLiveUsage(storeId, coupon) {
+  if (!coupon || coupon.max_uses == null) return coupon;
+  const r = await query(
+    `SELECT COUNT(*)::int AS n FROM orders
+      WHERE store_id = $1 AND coupon_code = $2 AND NOT stock_applied AND (${IN_FLIGHT})`,
+    [storeId, coupon.code]
+  );
+  return { ...coupon, used_count: Number(coupon.used_count || 0) + (r.rows[0]?.n || 0) };
+}
+
+/**
+ * بعد إدخالِ الطلب: هل بقيَ الكوبونُ ضمنَ حدِّه وهذا الطلبُ محسوبٌ معه؟
+ * الفحصُ قبلَ الإدخالِ وحدَه لا يكفي — طلبانِ متزامنانِ يريانِ نفسَ العدد فيمرّان.
+ * أمّا بعد الإدخال فكلُّ طلبٍ يرى من سبقه، فلا يتجاوزُ الحدَّ أحد (وفي التزاحمِ النادرِ
+ * على آخرِ مقعدٍ قد يُرفَضُ الاثنان فيعيدُ الزبونُ المحاولة — ولا يُقبَلُ زائد).
+ */
+export async function couponStillWithinLimit(storeId, code) {
+  const c = await query('SELECT * FROM coupons WHERE store_id = $1 AND code = $2', [storeId, code]);
+  const coupon = c.rows[0];
+  if (!coupon || coupon.max_uses == null) return true;
+  const live = await withLiveUsage(storeId, coupon);
+  return Number(live.used_count) <= Number(coupon.max_uses);
+}
+
+export const COUPON_MAXED_MSG = 'خلص عدد استعمالات هذا الكوبون. شيليه من السلّة وكمّلي الطلب.';
+
 // يحسب قيمة الخصم من الكوبون على مجموع فرعي، ويعيد سبب الرفض إن وُجد
 export function evaluateCoupon(coupon, subtotal) {
   if (!coupon || !coupon.active) return { ok: false, reason: 'invalid' };
@@ -122,7 +155,7 @@ export async function validateCoupon(req, res, next) {
     const r = await query('SELECT * FROM coupons WHERE store_id = $1 AND code = $2', [s.rows[0].id, code]);
     const coupon = r.rows[0];
     if (!coupon) return res.json({ valid: false, reason: 'invalid' });
-    const ev = evaluateCoupon(coupon, subtotal);
+    const ev = evaluateCoupon(await withLiveUsage(s.rows[0].id, coupon), subtotal);
     if (!ev.ok) return res.json({ valid: false, reason: ev.reason, minTotal: ev.minTotal });
     res.json({ valid: true, code: coupon.code, type: coupon.type, value: Number(coupon.value), discount: ev.discount });
   } catch (err) { next(err); }

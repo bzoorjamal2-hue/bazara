@@ -19,7 +19,8 @@ export function isOpostConfigured() {
 // ───────── تشفير التوكنات المخزّنة (AES-256-GCM) — لا تُحفظ كلمة سر المتجر إطلاقاً ─────────
 const ENC_KEY = crypto
   .createHash('sha256')
-  .update(process.env.OPOST_ENC_KEY || process.env.JWT_SECRET || 'bazara-opost-fallback')
+  // بلا قيمةٍ ثابتةٍ بالكود: مفتاحٌ مكتوبٌ بالمستودعِ ليس سرّاً. الخادمُ لا يعملُ أصلاً بلا JWT_SECRET
+  .update(process.env.OPOST_ENC_KEY || process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex'))
   .digest();
 
 export function encrypt(text) {

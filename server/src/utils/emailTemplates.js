@@ -24,6 +24,11 @@ function wrap(inner) {
 }
 
 /** رسالةُ رمزِ استعادةِ كلمةِ المرور (تُستعمَلُ من مسارِ الزبونةِ ومن مسارِ المدير) */
+// كلُّ قيمةٍ يكتبُها الناسُ (اسمُ زبونة، لون، مقاس، اسمُ متجر) تمرُّ من هنا قبلَ أن تدخلَ
+// HTML الرسالة: وإلّا كتبَ أحدُهم رابطاً أو نصّاً مزوّراً بخانةِ الاسم فظهرَ بإيميلِ التاجرة
+// كأنّه منّا (تصيّد). موضوعُ الرسالةِ نصٌّ عاديٌّ فلا يُهرَّب.
+export const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
 export function resetCodeEmail(code, sentAt) {
   return {
     subject: `رمز التحقق ${code} — Bazara`,
@@ -33,7 +38,7 @@ export function resetCodeEmail(code, sentAt) {
         وصلَنا طلبٌ لاستعادة كلمة المرور لحسابك في بازارا. استخدم الرمز التالي في
         الصفحة نفسها التي طلبته منها لتعيين كلمة مرور جديدة:
       </p>
-      <p style="font-size:30px;font-weight:bold;letter-spacing:8px;margin:18px 0;color:#1F1E1D" dir="ltr">${code}</p>
+      <p style="font-size:30px;font-weight:bold;letter-spacing:8px;margin:18px 0;color:#1F1E1D" dir="ltr">${escHtml(code)}</p>
       <p style="margin:0 0 12px">
         الرمز صالح ١٥ دقيقة فقط من وقت إرساله، ويُلغى تلقائياً أيّ رمز سابق طلبته —
         فإن طلبت أكثر من رمز، الأحدث وحده هو الذي يعمل.
@@ -55,15 +60,15 @@ export function newOrderEmail({ storeName, customerName, customerPhone, city, ro
   return {
     subject: `🛍️ طلب جديد — ${storeName}`,
     html: wrap(`
-      <h2 style="font-size:19px;margin:0 0 14px">🛍️ طلب جديد في متجرك ${storeName}</h2>
+      <h2 style="font-size:19px;margin:0 0 14px">🛍️ طلب جديد في متجرك ${escHtml(storeName)}</h2>
       <p style="margin:0 0 12px">
         وصلك طلب جديد الآن. هذه تفاصيله، ويمكنك تأكيده ومتابعة حالته من
         <strong>لوحة التحكّم ← الطلبات</strong>:
       </p>
-      <p style="margin:0 0 6px"><strong>الزبونة:</strong> ${customerName} — <span dir="ltr">${customerPhone}</span></p>
-      ${city ? `<p style="margin:0 0 6px"><strong>المدينة:</strong> ${city}</p>` : ''}
+      <p style="margin:0 0 6px"><strong>الزبونة:</strong> ${escHtml(customerName)} — <span dir="ltr">${escHtml(customerPhone)}</span></p>
+      ${city ? `<p style="margin:0 0 6px"><strong>المدينة:</strong> ${escHtml(city)}</p>` : ''}
       <ul style="margin:12px 0;padding-inline-start:20px">${rowsHtml}</ul>
-      <p style="font-size:18px;margin:12px 0"><strong>الإجمالي: ${currency}${total}</strong></p>
+      <p style="font-size:18px;margin:12px 0"><strong>الإجمالي: ${escHtml(currency)}${escHtml(total)}</strong></p>
       <p style="margin:0 0 12px">
         تواصلي مع الزبونة بأسرع وقت وأكّدي الطلب — التأكيد السريع أكثر ما يقلّل إلغاء الطلبات.
       </p>`),

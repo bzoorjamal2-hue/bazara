@@ -156,12 +156,13 @@ export default function Subscribe() {
             <input
               type="text"
               dir="ltr"
-              inputMode="numeric"
-              maxLength={6}
-              className="bz-field !rounded-2xl text-center text-2xl font-bold tracking-[0.5em]"
-              placeholder="••••••"
+              autoCapitalize="characters"
+              autoComplete="one-time-code"
+              maxLength={10}
+              className="bz-field !rounded-2xl text-center text-2xl font-bold tracking-[0.3em]"
+              placeholder="••••••••"
               value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10))}
             />
             <p className="bz-state-p !text-xs !text-start">{t('subscription.codeHint')}</p>
             <button type="submit" disabled={busy} className="bz-act w-full">

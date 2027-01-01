@@ -57,7 +57,15 @@ router.get('/product/:id', idParam, handleValidation, cacheGet(15), getProductBy
 router.post('/product/:id/reviews', reviewLimiter, idParam, reviewRules, handleValidation, addReview);
 router.post('/coupon/validate', validateCoupon);
 router.post('/loyalty', loyaltyPreview); // معاينة خصم الولاء (كل N طلبات → خصم %)
-router.post('/track', trackOrders);
+// التتبّعُ يكشفُ عنواناً واسماً: حدٌّ صارمٌ يمنعُ تجريبَ أرقامِ طلباتٍ بالجملة
+const trackLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'محاولات كثيرة. استني شوي وجرّبي كمان مرّة.' },
+});
+router.post('/track', trackLimiter, trackOrders);
 router.post('/stock-request', reviewLimiter, createStockRequest);
 // مسودة طلب غير مكتمل — تُرسَل تلقائياً أثناء تعبئة شاشة الإتمام (حدّ أوسع من المراجعات
 // لأنها تُستدعى مع التعديل المتكرر أثناء الكتابة)

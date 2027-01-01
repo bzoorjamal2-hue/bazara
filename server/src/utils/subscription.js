@@ -1,3 +1,4 @@
+import validator from 'validator';
 // نموذج الاشتراك: تفعيل يدوي + دفع محلي. المدير يوافق على الطلبات.
 
 // هل إلزام الاشتراك مفعّل؟ (افتراضياً نعم؛ اجعله false لتعطيله مؤقتاً)
@@ -11,6 +12,17 @@ export function adminEmails() {
     .split(',')
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
+}
+
+// إيميلُ مديرٍ محجوز: لا يُسجَّلُ به حسابٌ بكلمةِ مرور، ولا يُنقَلُ إليه حسابٌ بتغييرِ الإيميل.
+// الصلاحيّةُ مربوطةٌ بالإيميل، والتسجيلُ لا يتحقّقُ من ملكيّتِه — فلو بقيَ إيميلُ مديرٍ بلا
+// حساب، لصارَ مديراً كلُّ من سجّلَ به. نقارنُ بعد التطبيع (حروفٌ صغيرة، ونقاطُ جيميل)
+// كي لا تمرَّ صيغةٌ أخرى لنفسِ العنوان.
+export function isReservedAdminEmail(email) {
+  if (!email) return false;
+  const norm = (e) => validator.normalizeEmail(String(e).trim().toLowerCase()) || String(e).trim().toLowerCase();
+  const want = norm(email);
+  return adminEmails().some((a) => norm(a) === want);
 }
 
 export function isAdminEmail(email) {

@@ -3,10 +3,12 @@ import jwt from 'jsonwebtoken';
 import { query } from '../config/db.js';
 import { isUserActive, daysRemaining, isAdminEmail, planPeriodEnd, adminEmails, activeStoreSql } from '../utils/subscription.js';
 import { sendMail, isMailConfigured } from '../utils/mail.js';
+import { escHtml } from '../utils/emailTemplates.js';
 import { clearPublicCache } from '../middleware/cache.js';
 import { logAdmin } from '../utils/adminLog.js';
 import { notifyStoreOwner } from '../utils/notify.js';
-import { isPlatformPaytabsConfigured, createPlatformPayment, queryPlatformTransaction, isPaymentSuccess } from '../config/paytabs.js';
+import { isPlatformPaytabsConfigured, createPlatformPayment, queryPlatformTransaction, isPaymentSuccess, callbackSignatureOk, confirmPlatformPayment } from '../config/paytabs.js';
+import { createActivationCode, claimActivationCode, releaseActivationCode, CODE_ERRORS } from '../utils/activationCode.js';
 import { createSubaccount, isLahzaConfigured, listBanks, initializeTransaction, verifyTransaction } from '../config/lahza.js';
 
 const PLANS = { monthly: true, yearly: true };
@@ -216,7 +218,7 @@ export async function subscriptionVerify(req, res, next) {
             to: sr.email,
             subject: 'تم تفعيل اشتراكك — Bazara',
             html: `<div style="font-family:Tahoma,Arial;direction:rtl;text-align:right">
-              <h2>مرحباً ${sr.user_name || ''}!</h2>
+              <h2>مرحباً ${escHtml(sr.user_name || '')}!</h2>
               <p>تم الدفع بنجاح وتفعيل اشتراكك في Bazara (حزمة ${planLabel(sr.plan)}).</p>
               <p>اشتراكك فعّال حتى: <strong>${end.toLocaleDateString('ar')}</strong></p>
               <p>يمكنك الآن إنشاء متجرك والبدء بالبيع.</p>
@@ -237,57 +239,62 @@ export async function subscriptionVerify(req, res, next) {
 
 // Paytabs server-to-server callback للاشتراكات
 export async function subscriptionPaytabsCallback(req, res) {
-  const { tran_ref, cart_id, payment_result } = req.body;
+  // الاشتراكاتُ تُدفَعُ اليومَ عبر Lahza، وهذا المسارُ احتياطٌ قديم. وكان يصدّقُ جسمَ الطلب
+  // فيُفعّلُ اشتراكاً مجّانيّاً لمن يبعثُ «مقبول» برقمِ طلبِه. صارَ لا يُفعّلُ إلّا بعد سؤالِ
+  // PayTabs نفسِها: عمليّةٌ مقبولةٌ لنفسِ المرجعِ وبسعرِ الخطّة.
+  const { tran_ref, cart_id } = req.body || {};
+  if (!isPlatformPaytabsConfigured()) return res.status(404).json({ error: 'not found' });
   if (!tran_ref || !cart_id) return res.status(400).json({ error: 'missing' });
+  if (!callbackSignatureOk(req.rawBody, req.headers.signature)) return res.status(401).json({ error: 'bad signature' });
   try {
-    const paid = payment_result?.response_status === 'A';
-    if (!paid) return res.json({ ok: true });
-    const r = await query("SELECT sr.*, u.email FROM subscription_requests sr JOIN users u ON u.id = sr.user_id WHERE sr.reference = $1 AND sr.status = 'pending' LIMIT 1", [cart_id]);
+    const r = await query("SELECT sr.* FROM subscription_requests sr WHERE sr.reference = $1 AND sr.status = 'pending' LIMIT 1", [String(cart_id)]);
     const sr = r.rows[0];
-    if (!sr) return res.json({ ok: true });
+    if (!sr || !PLAN_PRICES[sr.plan]) return res.json({ ok: true });
+    const { paid } = await confirmPlatformPayment({ tranRef: tran_ref, cartId: cart_id, amount: PLAN_PRICES[sr.plan] });
+    if (!paid) return res.json({ ok: true });
+    // الموافقةُ أوّلاً وبشرطِ أنّ الطلبَ ما زال معلّقاً: إشعاران متزامنان لا يمدّدانِ مرّتين
+    const claim = await query("UPDATE subscription_requests SET status='approved', tran_ref=$1 WHERE id=$2 AND status='pending' RETURNING id", [String(tran_ref), sr.id]);
+    if (!claim.rows[0]) return res.json({ ok: true });
     const from = new Date();
     const end = planPeriodEnd(sr.plan, from);
     await query(
       `UPDATE users SET subscription_status='active', subscription_plan=$1, subscription_started_at=$2, current_period_end=$3 WHERE id=$4`,
       [sr.plan, from, end, sr.user_id]
     );
-    await query("UPDATE subscription_requests SET status='approved', tran_ref=$1 WHERE id=$2", [tran_ref, sr.id]);
     clearPublicCache();
     res.json({ ok: true });
-  } catch {
+  } catch (e) {
+    console.error('subscription paytabs callback:', e.message);
     res.status(500).json({ error: 'internal' });
   }
 }
 
-// توليد كود تفعيل عشوائي مكوّن من 6 أرقام
-function genCode() {
-  return Array.from({ length: 6 }, () => Math.floor(Math.random() * 10)).join('');
-}
-
-// المشترك يُدخل كود التفعيل بعد التحويل
 export async function redeemCode(req, res, next) {
   const code = (req.body.code || '').trim().toUpperCase();
   if (!code) return res.status(400).json({ error: 'أدخل كود التفعيل.' });
   try {
-    const r = await query('SELECT * FROM activation_codes WHERE code = $1', [code]);
-    const c = r.rows[0];
-    if (!c || c.used) return res.status(400).json({ error: 'كود غير صالح أو مُستخدَم مسبقاً.' });
+    // الصرفُ أوّلاً بخطوةٍ ذرّيّة — طلبانِ متزامنانِ لا يمدّدانِ الاشتراكَ مرّتين بكودٍ واحد
+    const c = await claimActivationCode(code, req.user.id);
+    if (c.error) return res.status(400).json({ error: CODE_ERRORS[c.error] });
 
-    // التمديد من نهاية الفترة الحالية إن كانت مستقبلية (تجديد يتراكم)
-    const userRow = await query('SELECT current_period_end FROM users WHERE id = $1', [req.user.id]);
-    const cur = userRow.rows[0]?.current_period_end;
-    const from = cur && new Date(cur) > new Date() ? new Date(cur) : new Date();
-    const end = planPeriodEnd(c.plan, from);
+    try {
+      // التمديد من نهاية الفترة الحالية إن كانت مستقبلية (تجديد يتراكم)
+      const userRow = await query('SELECT current_period_end FROM users WHERE id = $1', [req.user.id]);
+      const cur = userRow.rows[0]?.current_period_end;
+      const from = cur && new Date(cur) > new Date() ? new Date(cur) : new Date();
+      const end = planPeriodEnd(c.plan, from);
 
-    await query(
-      `UPDATE users SET subscription_status='active', subscription_plan=$1, current_period_end=$2,
-              subscription_started_at = COALESCE(subscription_started_at, now())
-         WHERE id=$3`,
-      [c.plan, end, req.user.id]
-    );
-    await query('UPDATE activation_codes SET used=true, used_by=$1, used_at=now() WHERE id=$2', [req.user.id, c.id]);
-
-    res.json({ message: 'تم تفعيل اشتراكك بنجاح!', plan: c.plan, currentPeriodEnd: end });
+      await query(
+        `UPDATE users SET subscription_status='active', subscription_plan=$1, current_period_end=$2,
+                subscription_started_at = COALESCE(subscription_started_at, now())
+           WHERE id=$3`,
+        [c.plan, end, req.user.id]
+      );
+      res.json({ message: 'تم تفعيل اشتراكك بنجاح!', plan: c.plan, currentPeriodEnd: end });
+    } catch (e) {
+      await releaseActivationCode(c.id);
+      throw e;
+    }
   } catch (err) {
     next(err);
   }
@@ -303,15 +310,7 @@ export async function generateCodes(req, res, next) {
   try {
     const created = [];
     for (let i = 0; i < count; i++) {
-      let code;
-      // نضمن التفرّد
-      for (let tries = 0; tries < 5; tries++) {
-        code = genCode();
-        const exists = await query('SELECT 1 FROM activation_codes WHERE code = $1', [code]);
-        if (exists.rows.length === 0) break;
-      }
-      await query('INSERT INTO activation_codes (code, plan) VALUES ($1, $2)', [code, plan]);
-      created.push(code);
+      created.push(await createActivationCode(plan));
     }
     await logAdmin(req, 'codes.generate', { type: 'codes', id: plan, label: `${created.length} كود ${planLabel(plan)}`, details: { count: created.length, plan } });
     res.json({ codes: created, plan });
@@ -329,13 +328,7 @@ export async function sendCodeToSubscriber(req, res, next) {
     const u = r.rows[0];
     if (!u) return res.status(404).json({ error: 'لا يوجد مشترك بهذا البريد.' });
 
-    let code;
-    for (let tries = 0; tries < 5; tries++) {
-      code = genCode();
-      const exists = await query('SELECT 1 FROM activation_codes WHERE code = $1', [code]);
-      if (exists.rows.length === 0) break;
-    }
-    await query('INSERT INTO activation_codes (code, plan) VALUES ($1, $2)', [code, plan]);
+    const code = await createActivationCode(plan);
 
     let mailed = false;
     if (isMailConfigured()) {
@@ -345,7 +338,7 @@ export async function sendCodeToSubscriber(req, res, next) {
           subject: 'كود تفعيل اشتراكك — Bazara',
           html: `<div style="font-family:Tahoma,Arial;direction:rtl;text-align:right">
             <h2>كود تفعيل اشتراكك في Bazara</h2>
-            <p>مرحباً ${u.name || ''}، تم تجهيز كود تفعيل اشتراكك (حزمة ${planLabel(plan)}):</p>
+            <p>مرحباً ${escHtml(u.name || '')}، تم تجهيز كود تفعيل اشتراكك (حزمة ${planLabel(plan)}):</p>
             <p style="font-size:26px;font-weight:bold;letter-spacing:4px;color:#1F1E1D">${code}</p>
             <p>سجّل دخولك ← صفحة الاشتراك ← أدخل الكود لتفعيل متجرك.</p>
           </div>`,
@@ -471,11 +464,12 @@ export async function broadcastMessage(req, res, next) {
       const r = await query("SELECT contact FROM subscribers WHERE kind = 'email'");
       emails = r.rows.map((x) => x.contact);
     } else {
-      const admins = adminEmails();
-      const notAdmin = admins.length
-        ? `AND lower(u.email) NOT IN (${admins.map((e) => `'${e.replace(/'/g, "''")}'`).join(',')})`
-        : '';
-      const r = await query(`SELECT DISTINCT lower(u.email) AS email FROM users u JOIN stores s ON s.user_id = u.id WHERE u.email <> '' ${notAdmin}`);
+      // قائمةُ المديرين معاملٌ لا نصٌّ مُلصَقٌ بالاستعلام
+      const r = await query(
+        `SELECT DISTINCT lower(u.email) AS email FROM users u JOIN stores s ON s.user_id = u.id
+          WHERE u.email <> '' AND lower(u.email) <> ALL($1::text[])`,
+        [adminEmails()]
+      );
       emails = r.rows.map((x) => x.email);
     }
     emails = [...new Set(emails.filter(Boolean))];

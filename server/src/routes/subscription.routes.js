@@ -49,12 +49,21 @@ const impersonateLimiter = rateLimit({
   message: { error: 'محاولات كثيرة لفتح جلسات تصفّح. حاول لاحقاً.' },
 });
 
+// صرفُ الكود: عشرُ محاولاتٍ كلَّ ربعِ ساعة — يكفي لخطأِ كتابة، ولا يكفي لتخمين
+const redeemLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'محاولات كثيرة. استنى شوي وجرّب كمان مرّة.' },
+});
+
 // للمستخدم
 router.get('/status', requireAuth, getStatus);
 router.post('/request', requireAuth, requestSubscription);
 router.post('/checkout', requireAuth, subscriptionCheckout);
 router.get('/verify', requireAuth, subscriptionVerify);
-router.post('/redeem', requireAuth, redeemCode);
+router.post('/redeem', requireAuth, redeemLimiter, redeemCode);
 
 // أكواد التفعيل والمشتركون (للمدير)
 router.get('/codes', requireAuth, requireAdmin, listCodes);

@@ -12,7 +12,7 @@ import useScrollLock from '../hooks/useScrollLock.js';
 import CloseButton from './CloseButton.jsx';
 import CitySearch, { placeLabelOf } from './CitySearch.jsx';
 import { CartIcon, BagIcon, XIcon, PinIcon, GiftIcon, TicketIcon, CheckIcon, ReceiptIcon, PartyIcon, TruckIcon, CashIcon, WhatsAppIcon, ForwardIcon, BackIcon, CopyIcon, CardIcon, UserIcon, ShieldIcon, DownloadIcon, PrintIcon, LockIcon } from './icons.jsx';
-import api from '../api/client.js';
+import api, { getErrorMessage } from '../api/client.js';
 import { sizeLabel } from '../utils/sizes.js';
 import { newKey, enqueue } from '../utils/orderQueue.js';
 import { colorToCss } from '../utils/colorDot.js';
@@ -23,6 +23,7 @@ import { isValidMobile, normalizePhone, sanitizeMobileInput } from '../utils/pho
 import { printReceipt, saveReceiptImage } from '../utils/receipt.js';
 import { phGlyph } from '../utils/imageFallback.js';
 import modalRoot from '../utils/modalRoot.js';
+import { rememberRefs } from '../utils/orderRefs.js';
 
 // بيانات الزبون المحفوظة محلياً — تعبّئ شاشة الإتمام تلقائياً بالطلبات القادمة
 const CUSTOMER_KEY = 'bz_customer_v1';
@@ -380,6 +381,7 @@ export default function CartDrawer() {
         customer: { name: cust.name, phone: normalizePhone(cust.phone), email: cardEmail, city: cust.city, area: cust.area, address: cust.address, notes: cust.notes },
         coupon: coupon ? { code: coupon.code } : undefined,
       });
+      rememberRefs(r.data?.reference); // مفتاحُ تتبّعِ هذا الطلبِ من هذا الجهاز
       if (r.data?.redirectUrl) {
         trackPixel('InitiateCheckout', { value: grand, num_items: items.reduce((s, i) => s + i.qty, 0) });
         window.location.href = r.data.redirectUrl;
@@ -414,12 +416,20 @@ export default function CartDrawer() {
     try {
       const r = await api.post('/orders/cod', payload);
       reference = r.data?.reference || '';
+      rememberRefs(reference);
       // حدث بكسل التمويل: شراء مكتمل (أهم حدث لقياس الإعلانات)
       trackPixel('Purchase', { value: grand, num_items: items.reduce((s, i) => s + i.qty, 0), content_ids: items.map((i) => i.id), content_type: 'product' });
     } catch (e) {
       // 4xx رفضٌ نهائيّ (قسيمةٌ انتهت، مخزونٌ نفد): إعادتُه لن تنجح أبداً.
       // ما عداه شبكةٌ أو خادم — نحفظه ليُعاد تلقائياً حين تعود الشبكة.
       const status = e?.response?.status;
+      // 409 = الخادمُ رفضَ لسببٍ تقدرُ الزبونةُ أن تصلحَه من السلّة (كمّيةٌ نفدت، كوبونٌ خلص):
+      // نُبقيها هنا برسالته بدل شاشةِ نجاحٍ لطلبٍ لم يُسجَّل
+      if (status === 409 || status === 400) {
+        setErr(getErrorMessage(e));
+        setPlacing(false);
+        return;
+      }
       if (!(status >= 400 && status < 500)) {
         try { enqueue(payload); } catch { /* التخزين ممتلئ */ }
       }

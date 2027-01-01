@@ -9,6 +9,7 @@ import Spinner from '../components/Spinner.jsx';
 import { printReceipt, saveReceiptImage } from '../utils/receipt.js';
 import { sizeLabel } from '../utils/sizes.js';
 import { copyText } from '../utils/links.js';
+import { rememberRefs } from '../utils/orderRefs.js';
 
 export default function PaymentCallback() {
   const { t, i18n } = useTranslation();
@@ -34,6 +35,7 @@ export default function PaymentCallback() {
         .then((r) => {
           if (r.data.status === 'paid') {
             setState('paid');
+            rememberRefs(reference);
             // المقاسُ مخزَّنٌ برمزِه (`one`)، والشهادةُ تُقرأُ لا تُفكَّك — نُسمّيه
             if (r.data.order) {
               const o = r.data.order;
