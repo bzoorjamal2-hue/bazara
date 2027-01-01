@@ -82,7 +82,7 @@ async function transcode(src, out, hdr, fps) {
 // غلافٌ صغيرٌ بجانبِ الكبير: بطاقةُ القطعةِ بالشبكةِ عرضُها ١٣٠–٢٠٠ بكسل، وكانت تنزّلُ غلافَ
 // ٧٢٠ JPEG (٣٠–٨٠ كيلوبايت) — على نتِّ الجوّال هذا ما يؤخّرُ ظهورَ الشبكةِ ثوانيَ. ‎WebP بعرضِ ٤٨٠
 // يكفي شاشاتِ الكثافةِ العالية بربعِ الحجم. الكبيرُ يبقى للريلز وصفحةِ القطعة.
-export const SMALL_POSTER = 'poster-480.webp';
+export const SMALL_POSTER = 'poster-s.webp'; // اسمٌ جديد: طلباتُ الاسمِ الأوّلِ قبلَ اكتمالِه حُفِظَ «غيرُ موجود» فيها بالحافّة
 const smallPosterPath = (poster) => poster.replace(/poster\.jpg$/, SMALL_POSTER);
 async function smallPoster(src, out) {
   await ff(['-threads', '1', '-y', '-i', src, '-vf', "scale='min(480,iw)':-2", '-c:v', 'libwebp', '-quality', '72', '-frames:v', '1', out]);
