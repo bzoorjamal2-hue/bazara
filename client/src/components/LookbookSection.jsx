@@ -55,6 +55,7 @@ export default function LookbookSection({ lookbook }) {
             sizes="(min-width: 1024px) 45vw, 100vw"
             alt={title}
             loading="lazy"
+                  fetchPriority="low"
             decoding="async"
             onError={() => setBroken(true)}
             className="h-full w-full object-cover"

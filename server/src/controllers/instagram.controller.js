@@ -1360,6 +1360,70 @@ export async function igDisconnect(req, res, next) {
 // ═════════════════════ صندوق الرسائل ═════════════════════
 
 // GET /api/instagram/conversations — قائمة المحادثات (الأحدث أولاً)
+// ═════════ البثُّ اللحظيّ للرسائل (أسلوبُ انستغرام) ═════════
+// كانت الشاشةُ تسألُ كلَّ ٦ ثوانٍ تتباعدُ حتّى ٣٠ — فرسالةُ الزبونةِ تظهرُ بعد نصفِ دقيقةٍ أحياناً.
+// هنا اتّصالٌ واحدٌ مفتوحٌ (text/event-stream) يقولُ للشاشة «تغيّرَ شيء» لحظةَ يتغيّر، فتجلبُ هي
+// الجديدَ بطلبِها المعتاد. الخادمُ يفحصُ سطراً واحداً من فهرسِ (store_id, last_at) كلَّ ثانية
+// — أرخصُ استعلامٍ ممكن — فيلتقطُ الرسائلَ أيّاً كان من كتبَها: الـwebhook أو البائعةُ الآليّة
+// بالعامل المنفصل. لا بياناتَ تمرُّ هنا، إشارةٌ فقط: الصلاحيّاتُ تبقى بطلبِ الجلبِ نفسِه.
+const liveByStore = new Map(); // store_id → عددُ الاتّصالاتِ المفتوحة
+const LIVE_MAX_PER_STORE = 4;
+const LIVE_TTL_MS = 4 * 60 * 1000; // يُغلَقُ دورياً فيعيدُ المتصفّحُ الاتّصال — لا اتّصالَ عالقٌ للأبد
+
+export async function igLive(req, res, next) {
+  let store;
+  try {
+    store = await getUserStore(req.user.id);
+  } catch (e) { return next(e); }
+  if (!store) return res.status(404).json({ error: 'لا يوجد متجر.' });
+  const open = liveByStore.get(store.id) || 0;
+  if (open >= LIVE_MAX_PER_STORE) return res.status(429).json({ error: 'اتصالات كثيرة.' });
+  liveByStore.set(store.id, open + 1);
+
+  res.status(200).set({
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    // no-transform: وسيطُ الضغطِ يتخطّى الردَّ فلا يحبسُ الإشاراتِ في مخزنِه حتّى يمتلئ
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  res.flushHeaders?.();
+  const send = (chunk) => { try { res.write(chunk); res.flush?.(); } catch { /* أُغلِق */ } };
+  send('retry: 3000\n: ok\n\n');
+
+  let last = '';
+  let closed = false;
+  let busy = false;
+  const check = async () => {
+    if (closed || busy) return;
+    busy = true;
+    try {
+      const r = await query(
+        'SELECT id, last_at, unread FROM ig_conversations WHERE store_id = $1 ORDER BY last_at DESC LIMIT 1',
+        [store.id]
+      );
+      const row = r.rows[0];
+      const sig = row ? `${row.id}|${new Date(row.last_at).getTime()}|${row.unread}` : '';
+      if (last && sig !== last) send(`data: ${JSON.stringify({ conv: row?.id || '', at: row?.last_at || null })}\n\n`);
+      last = sig;
+    } catch { /* القاعدةُ مشغولةٌ لحظة — النبضةُ التالية */ }
+    busy = false;
+  };
+  await check();
+  const poll = setInterval(check, 1000);
+  const beat = setInterval(() => send(': ping\n\n'), 15000);
+  const end = () => {
+    if (closed) return;
+    closed = true;
+    clearInterval(poll); clearInterval(beat); clearTimeout(ttl);
+    const n = (liveByStore.get(store.id) || 1) - 1;
+    if (n > 0) liveByStore.set(store.id, n); else liveByStore.delete(store.id);
+    try { res.end(); } catch { /* */ }
+  };
+  const ttl = setTimeout(end, LIVE_TTL_MS);
+  req.on('close', end);
+}
+
 export async function listConversations(req, res, next) {
   try {
     const store = await getUserStore(req.user.id);

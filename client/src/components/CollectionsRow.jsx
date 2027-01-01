@@ -64,6 +64,7 @@ function CollectionTiles({ list, storeSlug, isEn, t }) {
                   sizes="(min-width: 1280px) 18vw, (min-width: 1024px) 23vw, (min-width: 640px) 34vw, 52vw"
                   alt=""
                   loading="lazy"
+                  fetchPriority="low"
                   decoding="async"
                   onError={(e) => { e.currentTarget.srcset = ''; e.currentTarget.style.display = 'none'; }}
                   className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-110"

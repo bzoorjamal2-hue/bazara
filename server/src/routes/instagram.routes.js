@@ -7,6 +7,7 @@ import {
   igPendingPages,
   igDisconnect,
   listConversations,
+  igLive,
   listMessages,
   sendReply,
   convertToOrder,
@@ -49,6 +50,7 @@ router.post('/connect', connectLimiter, igConnect);
 router.post('/link-token', connectLimiter, igLinkToken);
 router.get('/pending-pages', igPendingPages);
 router.post('/disconnect', igDisconnect);
+router.get('/live', igLive); // إشارةُ «وصلت رسالة» لحظيّاً
 router.get('/conversations', listConversations);
 router.get('/conversations/:id/messages', listMessages);
 router.post('/conversations/:id/reply', sendReply);

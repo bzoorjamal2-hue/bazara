@@ -236,7 +236,10 @@ export default function ProductCard({ product, index = 0, whatsapp = '', priceDr
           srcSet={cldSrcSet(coverRaw)}
           sizes="(min-width: 1024px) 25vw, (min-width: 640px) 33vw, 50vw"
           alt={product.name}
-          loading="lazy"
+          // أوّلُ صفٍّ من البطاقاتِ هو ما تراه الزبونةُ فورَ الفتح: يُطلَبُ فوراً وبأولويّةٍ عالية،
+          // لا كسولاً بنفسِ درجةِ صورِ الأقسامِ البعيدةِ تحت (على نتٍّ بطيءٍ كانت تتقاسمُ معه الخطّ)
+          loading={index < 4 ? 'eager' : 'lazy'}
+          fetchPriority={index < 4 ? 'high' : 'auto'}
           decoding="async"
           onLoad={onImgLoad}
           // مهم: نفرّغ srcset أيضاً — لو تُرك لبقي يتغلّب على src فلا تظهر الصورة البديلة

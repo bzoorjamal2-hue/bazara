@@ -40,7 +40,14 @@ const plain = (s) => {
 };
 
 // صورةٌ بمقاسِ المعاينة، مبنيّةٌ من المعرّفِ النظيفِ فلا تتسلسلُ فوقَ تحويلٍ مخزَّن
+// محرّكُ بازارا: فيديو ‎…/v/<id>/720.mp4 ← غلافُه ‎poster.jpg (الـmp4 ليس صورةً: كان يُوضَعُ
+// بـog:image فتظهرُ معاينةُ واتساب فارغة، وبـ<img> فينزّلُ المتصفّحُ الفيديو ويرميه).
+const BZ_VID = /^(https?:\/\/[^/]+\/v\/[a-f0-9]{32}\/)720\.mp4$/;
+const BZ_IMG = /^(https?:\/\/[^/]+\/i\/[a-f0-9]{32}\/)(?:32|480|960|1600)\.(webp|jpg|png)$/;
+
 const img = (url, w = 1200) => {
+  const v = BZ_VID.exec(String(url || ''));
+  if (v) return `${v[1]}poster.jpg`;
   const s = String(url || '');
   const m = s.match(/^(https?:\/\/[^/]+\/[^/]+\/(image|video)\/upload\/)(.+)$/);
   if (!m) return s;
@@ -56,7 +63,23 @@ const money = (n) => `₪${Number(n || 0).toFixed(2)}`;
 
 // يحقنُ الرأسَ والمحتوى في قشرةِ التطبيقِ المبنيّةِ نفسِها — لا نُنشئُ صفحةً
 // موازيةً تتخلّفُ عن البناء: نفسُ الحزمِ ونفسُ الوسومِ ونفسُ كلِّ شيءٍ آخر.
-function inject(shell, { title, desc, image, url, ld, body }) {
+// أوّلُ وسيطةٍ بصفحةِ المنتج تبدأُ مع الصفحةِ نفسِها لا بعدَ الحزمة: نفسُ الرابطِ والمقاساتِ التي
+// يطلبُها ‎ProductMedia (srcset بثلاثةِ مقاساتٍ وsizes نفسُها، أو غلافُ الفيديو)، فلا تنزلُ مرّتين.
+function mediaPreload(p) {
+  const first = [p.imageUrl, ...(Array.isArray(p.images) ? p.images : [])].filter(Boolean)[0];
+  const im = BZ_IMG.exec(String(first || ''));
+  if (im) {
+    const set = [480, 960, 1600].map((w) => `${im[1]}${w}.${im[2]} ${w}w`).join(', ');
+    return `<link rel="preload" as="image" fetchpriority="high" imagesrcset="${esc(set)}" imagesizes="(min-width: 640px) 45vw, 92vw">`;
+  }
+  if (!first) {
+    const v = BZ_VID.exec(String(p.videoUrl || ''));
+    if (v) return `<link rel="preload" as="image" fetchpriority="high" href="${esc(`${v[1]}poster.jpg`)}">`;
+  }
+  return '';
+}
+
+function inject(shell, { title, desc, image, url, ld, body, preload = '' }) {
   let out = shell;
   out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${esc(title)}</title>`);
   out = out.replace(/<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i, `<meta name="description" content="${esc(desc)}">`);
@@ -71,6 +94,7 @@ function inject(shell, { title, desc, image, url, ld, body }) {
   // من القشرةِ الفارغةِ التي جئنا نداويها. كشفَه اختبارُ الدالّةِ قبلَ الدفع.
   out = out.replace(/<link\s+rel="canonical"[^>]*>/i, '');
   const head = [
+    preload,
     `<link rel="canonical" href="${esc(url)}">`,
     ld ? `<script type="application/ld+json">${ldJson(ld)}</script>` : '',
   ].filter(Boolean).join('\n');
@@ -122,6 +146,7 @@ export async function renderSeo(pathname, shell) {
       return { status: 200, headers: HTML_HEADERS, body: inject(shell, {
           title: `${p.name} — ${name}`,
           desc,
+          preload: mediaPreload(p),
           image: pImg,
           url: pUrl,
           ld: {
