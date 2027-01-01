@@ -198,6 +198,15 @@ CREATE TABLE IF NOT EXISTS coupons (
     UNIQUE (store_id, code)
 );
 CREATE INDEX IF NOT EXISTS idx_coupons_store ON coupons(store_id);
+-- إعداداتُ تحديدِ الكوبون: على أيِّ قطع، ومتى يبدأ، وسقفُ الخصم، ولمن (حدٌّ لكلِّ زبونة / أوّلُ طلب)
+ALTER TABLE coupons ADD COLUMN IF NOT EXISTS scope            VARCHAR(12) NOT NULL DEFAULT 'all'; -- all|categories|products
+ALTER TABLE coupons ADD COLUMN IF NOT EXISTS scope_ids        JSONB NOT NULL DEFAULT '[]';        -- مفاتيحُ الفئات أو معرّفاتُ القطع
+ALTER TABLE coupons ADD COLUMN IF NOT EXISTS max_discount     NUMERIC(10,2);                      -- سقفُ خصمِ النسبة (NULL = بلا سقف)
+ALTER TABLE coupons ADD COLUMN IF NOT EXISTS starts_at        TIMESTAMPTZ;                        -- NULL = فوراً
+ALTER TABLE coupons ADD COLUMN IF NOT EXISTS per_customer     INTEGER;                            -- NULL = بلا حدّ لكلّ زبونة
+ALTER TABLE coupons ADD COLUMN IF NOT EXISTS first_order_only BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE coupons ADD COLUMN IF NOT EXISTS min_items        INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE coupons ADD COLUMN IF NOT EXISTS exclude_sale     BOOLEAN NOT NULL DEFAULT false;
 
 -- طلبات لم تكتمل: الزبونة عبّأت بياناتها بشاشة الإتمام ولم تؤكّد — يتابعها صاحب المتجر
 -- (صف واحد لكل زبون/متجر يُحدَّث مع كل تعديل، ويُحذف تلقائياً عند إتمام الطلب فعلياً)
