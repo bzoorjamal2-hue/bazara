@@ -23,6 +23,26 @@ function bzPoster(url) {
   const m = BZ_VID.exec(String(url || ''));
   return m ? `${m[1]}poster.jpg` : '';
 }
+// غلافٌ صغيرٌ (‎WebP بعرضِ ٤٨٠) للبطاقاتِ والقوائم: ربعُ حجمِ الكبير. يصنعُه العاملُ مع كلِّ فيديو،
+// وللقديمِ يُكمِّلُه مرّةً واحدة. وإن غابَ لأيِّ سببٍ فـinstallPosterFallback يعيدُ الكبير.
+export const SMALL_POSTER = 'poster-480.webp';
+function bzPosterSmall(url) {
+  const m = BZ_VID.exec(String(url || ''));
+  return m ? `${m[1]}${SMALL_POSTER}` : '';
+}
+/** مرّةً عند الإقلاع: غلافٌ صغيرٌ لم يُصنَع بعدُ يُستبدَلُ بالكبيرِ بصمت، قبلَ أن يراه أيُّ معالِجِ خطأ */
+export function installPosterFallback() {
+  if (typeof window === 'undefined') return;
+  window.addEventListener('error', (e) => {
+    const el = e.target;
+    if (!(el instanceof HTMLImageElement)) return;
+    const src = el.currentSrc || el.src || '';
+    if (!src.endsWith(`/${SMALL_POSTER}`)) return;
+    e.stopImmediatePropagation();
+    el.srcset = '';
+    el.src = src.slice(0, -SMALL_POSTER.length) + 'poster.jpg';
+  }, true);
+}
 const widthOf = (transform) => Number(/w_(\d+)/.exec(transform)?.[1]) || 1600;
 
 // صورة غلاف (أول لقطة) من فيديو Cloudinary — تظهر بكل الأجهزة بما فيها iOS.
@@ -177,7 +197,7 @@ export function cldOptimized(url, kind = 'image') {
 // width بالبكسل (الحد الأقصى)؛ المتصفّح يصغّرها للعرض المطلوب.
 export function cldThumb(url, width = 500) {
   // فيديو المحرّكِ يُطلَبُ هنا صورةً (بطاقة، سلّة، قائمة) — غلافُه لا ملفُّ الـmp4
-  const bz = bzImg(url, width) || bzPoster(url);
+  const bz = bzImg(url, width) || (width <= 500 ? bzPosterSmall(url) : bzPoster(url));
   if (bz) return bz;
   if (typeof url !== 'string' || !url.includes('/upload/')) return url;
   return cldFrom(url, `f_auto,q_auto,w_${width},c_limit,dpr_auto`) || url;

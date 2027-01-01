@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import useIgLive from '../../hooks/useIgLive.js';
 import api, { getErrorMessage } from '../../api/client.js';
 import Spinner from '../../components/Spinner.jsx';
 import {
@@ -684,7 +685,14 @@ export default function InstagramChat() {
     }, gap);
     const quicken = () => { gap = 6000; };
     const slacken = () => { gap = Math.min(30000, Math.round(gap * 1.5)); };
-    pace.current = { quicken, slacken };
+    // إشارةُ الخادمِ اللحظيّة (useIgLive): اجلبْ الآن لا بعدَ النبضة. وأثناءَ إرسالٍ جارٍ
+    // يتخطّى tick نفسَه، فنعيدُ المحاولةَ بعد لحظةٍ كي لا تضيعَ الإشارة.
+    const now = () => {
+      quicken();
+      if (inflight.current > 0) { setTimeout(() => { if (!stop) tick(); }, 900); return; }
+      tick();
+    };
+    pace.current = { quicken, slacken, now };
     // نبضاتُ التحديثِ تقولُ للخادم «التاجرةُ على هذه المحادثة» فلا يبعثُ إشعاراً برسالةٍ
     // تراها أمامَها. وحين تغادرُها أو تُخفي التطبيقَ نقولُها صراحةً، فتعودُ الإشعاراتُ
     // فوراً بدل انتظارِ انقضاءِ المهلةِ على الخادم.
@@ -699,6 +707,9 @@ export default function InstagramChat() {
       leave();
     };
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // وصلت رسالةٌ بهذه المحادثة (أو تغيّرت) ← تظهرُ فوراً كما بانستغرام
+  useIgLive((conv) => { if (!conv || conv === id) pace.current?.now?.(); });
 
   // لوحةُ المفاتيح تُقلّصُ النافذةَ المرئيّةَ ولا تُقلّصُ inset-0، فيغرقُ صندوقُ الكتابةِ
   // تحتها. الحسابُ حشوةٌ سفليّةٌ بقدرِ ما تحجبُه اللوحة لا ضبطُ ارتفاعِ الشاشة: أيُّ

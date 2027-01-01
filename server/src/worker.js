@@ -12,7 +12,7 @@ import './instrument.js';
 import './utils/httpGuard.js';
 import pool from './config/db.js';
 import { ensureJobTable, beat, clearBeat, startScheduler, reportConfig } from './jobs/scheduler.js';
-import { drainVideos, stopVideos } from './utils/mediaWorker.js';
+import { drainVideos, stopVideos, backfillSmallPosters } from './utils/mediaWorker.js';
 import { r2Enabled } from './utils/r2.js';
 
 // مثل الخادم: خطأ عابر بمهمّة ما بيقتل العامل كلّه
@@ -56,6 +56,11 @@ async function main() {
   startScheduler('worker');
   // الفيديو: نفحص الطابور كلّ ٥ ثواني (الفيديو الجديد بيبلّش خلال ثوانٍ من رفعه)
   if (r2Enabled()) setInterval(() => { drainVideos(); }, 5_000);
+  // الأغلفةُ الصغيرةُ للفيديوهاتِ القديمة: دقيقةٌ بعد الإقلاع ثمّ كلَّ ساعة (ما اكتملَ يُتخطّى)
+  if (r2Enabled()) {
+    setTimeout(() => { backfillSmallPosters(); }, 60_000);
+    setInterval(() => { backfillSmallPosters(); }, 60 * 60_000);
+  }
   console.log(`🛠️ العامل شغّال${r2Enabled() ? ' (مع معالجة الفيديو)' : ''}`);
 }
 

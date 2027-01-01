@@ -70,7 +70,7 @@ export function presign(method, key, { expires = 900, headers = {} } = {}) {
  * توقيعُ SigV4 بسلسلةِ الاستعلام — دالّةٌ نقيّةٌ منفصلةٌ ليُختبَرَ على المثالِ الرسميِّ من وثائقِ
  * AWS («Authenticating Requests: Using Query Parameters»)؛ خطأُ حرفٍ واحدٍ هنا يرفضُ كلَّ رفع.
  */
-export function signQuery({ method, host, region, path, accessKey, secret, expires, headers = {}, amz, service = 's3' }) {
+export function signQuery({ method, host, region, path, accessKey, secret, expires, headers = {}, amz, service = 's3', params = {} }) {
   const day = amz.slice(0, 8);
   const scope = `${day}/${region}/${service}/aws4_request`;
   const hdrs = { host, ...Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v).trim()])) };
@@ -82,6 +82,7 @@ export function signQuery({ method, host, region, path, accessKey, secret, expir
     'X-Amz-Date': amz,
     'X-Amz-Expires': String(expires),
     'X-Amz-SignedHeaders': signed,
+    ...params, // معاملاتُ العمليّة نفسِها (list-type، prefix…) تدخلُ التوقيعَ مرتّبةً مع الباقي
   };
   const qs = Object.keys(q).sort().map((k) => `${enc(k)}=${enc(q[k])}`).join('&');
   const canonical = [method, path, qs, names.map((n) => `${n}:${hdrs[n]}\n`).join(''), signed, 'UNSIGNED-PAYLOAD'].join('\n');
@@ -112,3 +113,29 @@ export async function deleteObject(key) {
 
 /** رابطُ قراءةٍ موقّع — يُنزِّلُ به العاملُ الأصلَ الخامَ من الواجهةِ الخاصّةِ لا من عنوانِ التسليمِ العامّ */
 export const signedGet = (key, expires = 3600) => presign('GET', key, { expires });
+
+/**
+ * كلُّ المفاتيحِ تحتَ بادئة (ListObjectsV2، ألفٌ بالصفحة) — لمهامِّ الصيانة لا للطلبات:
+ * مثلاً معرفةُ أيِّ فيديو ما إلهُ غلافٌ صغيرٌ بعد.
+ */
+export async function listKeys(prefix) {
+  const c = cfg();
+  const keys = [];
+  let token = '';
+  for (let page = 0; page < 200; page++) {
+    const params = { 'list-type': '2', prefix, 'max-keys': '1000', ...(token ? { 'continuation-token': token } : {}) };
+    const url = signQuery({
+      method: 'GET', host: `${c.account}.r2.cloudflarestorage.com`, region: 'auto', path: `/${c.bucket}`,
+      accessKey: c.key, secret: c.secret, expires: 300, params,
+      amz: new Date().toISOString().replace(/[:-]|\.\d{3}/g, ''),
+    });
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`R2 LIST ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    const xml = await res.text();
+    for (const m of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) keys.push(m[1].replace(/&amp;/g, '&'));
+    const next = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml);
+    if (!/<IsTruncated>true<\/IsTruncated>/.test(xml) || !next) break;
+    token = next[1].replace(/&amp;/g, '&');
+  }
+  return keys;
+}

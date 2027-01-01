@@ -35,6 +35,7 @@ export default function EditorialBand({ collection, storeSlug = '' }) {
           alt=""
           aria-hidden="true"
           loading="lazy"
+          fetchPriority="low"
           decoding="async"
           className="bz-eband-img"
           // التعتيمُ مخبوزٌ بالصورةِ لا طبقةً فوقَها — نفسُ سببِ الهيرو:

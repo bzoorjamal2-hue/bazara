@@ -11,6 +11,7 @@ import { markServerDown, markServerUp, isServerDown } from '../utils/serverState
 //   لا نطاقاً غريباً (onrender.com) — عندها تبقى الكوكيز "first-party" فتعمل على
 //   Safari/iOS التي تحجب كوكيز الطرف الثالث.
 const baseURL = import.meta.env.VITE_API_URL || '/api';
+export const API_BASE = baseURL;
 
 const api = axios.create({
   baseURL,
@@ -82,6 +83,31 @@ const readKey = (cfg) => {
   return url + '|' + params;
 };
 export function clearReadCache() { readCache.clear(); }
+
+// ————— طلباتُ الإقلاعِ المبكّرة —————
+// ‏index.html يطلقُ طلبَ بياناتِ الصفحةِ مع تنزيلِ الحزمةِ لا بعدَها (‎window.__bzEarly). أوّلُ
+// قراءةٍ للرابطِ نفسِه تأخذُ ذاك الجوابَ بدلَ رحلةٍ جديدة — مرّةً واحدةً، وخلالَ نصفِ دقيقةٍ من
+// الفتح. فشلَ المبكّر؟ يمضي الطلبُ للشبكةِ كأن لم يكن.
+function takeEarly(config) {
+  const E = typeof window !== 'undefined' ? window.__bzEarly : null;
+  if (!E || Date.now() - E.t > 30000) return null;
+  if ((config.method || 'get').toLowerCase() !== 'get' || config.params) return null;
+  const p = E.r[config.url];
+  if (!p) return null;
+  delete E.r[config.url];
+  return p;
+}
+
+api.interceptors.request.use((config) => {
+  const early = takeEarly(config);
+  if (early) {
+    const net = axios.getAdapter(axios.defaults.adapter);
+    config.adapter = (cfg) => early.then((data) => (data
+      ? { data, status: 200, statusText: 'OK', headers: {}, config: cfg, request: null }
+      : net(cfg)));
+  }
+  return config;
+});
 
 api.interceptors.request.use((config) => {
   const key = readKey(config);

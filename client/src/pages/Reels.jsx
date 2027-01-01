@@ -254,7 +254,7 @@ export default function Reels() {
             className="relative h-[100dvh] w-full snap-y snap-mandatory overflow-y-scroll overscroll-y-contain [&::-webkit-scrollbar]:hidden"
             style={{ scrollbarWidth: 'none', WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}>
             {items.map((p, i) => (
-              <PosterSlide key={`${p.id}-${i}`} p={p} />
+              <PosterSlide key={`${p.id}-${i}`} p={p} near={i >= active - 1 && i <= active + 3} />
             ))}
 
             {/* المشغّل الواحد الثابت — يطفو فوق الشريحة النشطة (يتحرّك بمقدار active شريحة) */}
@@ -314,12 +314,14 @@ export default function Reels() {
 
 // شريحة خلفية خفيفة (بوستر فقط) — تحدّد ارتفاع التمرير وتُظهر معاينة المنتج أثناء
 // الانزلاق. الفيديو والواجهة التفاعلية يوفّرهما المشغّل الواحد الطافي فوق النشطة.
-function PosterSlide({ p }) {
+// والغلافُ للقريبِ وحدَه (السابقُ وثلاثةٌ قادمة): كانت كلُّ أغلفةِ القائمةِ — عشراتُ الصورِ بعرضِ
+// ٧٢٠ — تنزلُ دفعةً واحدةً لحظةَ فتحِ الريلز، فتزاحمُ الفيديو المعروضَ على نتِّ الجوّال فيعلق.
+function PosterSlide({ p, near }) {
   const poster = cldVideoPoster(p.videoUrl) || p.imageUrl || '';
   return (
     <section data-reel-slide className="relative flex h-[100dvh] w-full snap-start snap-always justify-center bg-black">
       <div className="relative h-full w-full sm:max-w-[480px]">
-        <img src={cldThumb(poster, 720)} alt={p.name} className="h-full w-full object-cover" />
+        {near && <img src={cldThumb(poster, 720)} alt={p.name} decoding="async" className="h-full w-full object-cover" />}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
       </div>
     </section>

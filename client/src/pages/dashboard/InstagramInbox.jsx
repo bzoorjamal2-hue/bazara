@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import useIgLive from '../../hooks/useIgLive.js';
 import api, { getErrorMessage } from '../../api/client.js';
 import Spinner from '../../components/Spinner.jsx';
 import { InstagramIcon, FacebookIcon, BagIcon, BackIcon, CheckIcon, PlusIcon, SearchIcon, XIcon, ClockIcon } from '../../components/icons.jsx';
@@ -239,6 +240,8 @@ function Inbox({ username, onDisconnected }) {
   // القائمةُ تتجدّدُ وحدَها ما دامت الشاشةُ ظاهرة: رسالةٌ جديدةٌ تصلُ وأنت تنظرُ إلى
   // القائمةِ يجبُ أن تُرى. عشرون ثانيةً لا عشر: القائمةُ تُقرَأُ لا تُراقَب، والرسالةُ
   // الجديدةُ يصلُ معها إشعارٌ على كلِّ حال.
+  // وإشارةُ الخادمِ اللحظيّة تجلبُ القائمةَ فورَ وصولِ رسالة — السؤالُ كلَّ عشرين ثانيةً احتياطٌ فقط
+  useIgLive(() => { if (!document.hidden) load(); });
   useEffect(() => {
     const tick = () => { if (!document.hidden) load(); };
     const timer = setInterval(tick, 20000);

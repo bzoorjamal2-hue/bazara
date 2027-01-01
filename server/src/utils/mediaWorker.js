@@ -23,7 +23,7 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import ffmpegPath from 'ffmpeg-static';
 import { query } from '../config/db.js';
-import { signedGet, putObject, deleteObject } from './r2.js';
+import { signedGet, putObject, deleteObject, listKeys, publicUrl } from './r2.js';
 import { workerAlive } from '../jobs/heartbeat.js';
 
 export const videoKey = (id, name) => `v/${id}/${name}`;
@@ -64,6 +64,9 @@ async function transcode(src, out, hdr, fps) {
   const run = (vf) => ff(['-threads', '1', '-y', '-i', src, '-t', '180', '-vf', vf, '-fpsmax', '30',
     '-threads', '1', '-filter_threads', '1',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-profile:v', 'main', '-pix_fmt', 'yuv420p',
+    // سقفٌ للقفزات: الجودةُ الثابتةُ (crf) كانت تعطي مشهداً متحرّكاً ٤–٥ ميغابت فيعلقُ على نتِّ
+    // الجوّال. ١٦٠٠ كيلوبت يكفي ٧٢٠ على شاشةِ الهاتف، وإطارٌ مفتاحيٌّ كلَّ ثانيتين يسرّعُ البدءَ والقفز.
+    '-maxrate', '1600k', '-bufsize', '3200k', '-g', '60', '-keyint_min', '30',
     '-c:a', 'aac', '-b:a', '96k', '-ac', '2', '-movflags', '+faststart', out]);
   if (!hdr) return run(`${pre}${SCALE}`);
   try {
@@ -76,6 +79,15 @@ async function transcode(src, out, hdr, fps) {
   }
 }
 
+// غلافٌ صغيرٌ بجانبِ الكبير: بطاقةُ القطعةِ بالشبكةِ عرضُها ١٣٠–٢٠٠ بكسل، وكانت تنزّلُ غلافَ
+// ٧٢٠ JPEG (٣٠–٨٠ كيلوبايت) — على نتِّ الجوّال هذا ما يؤخّرُ ظهورَ الشبكةِ ثوانيَ. ‎WebP بعرضِ ٤٨٠
+// يكفي شاشاتِ الكثافةِ العالية بربعِ الحجم. الكبيرُ يبقى للريلز وصفحةِ القطعة.
+export const SMALL_POSTER = 'poster-480.webp';
+const smallPosterPath = (poster) => poster.replace(/poster\.jpg$/, SMALL_POSTER);
+async function smallPoster(src, out) {
+  await ff(['-threads', '1', '-y', '-i', src, '-vf', "scale='min(480,iw)':-2", '-c:v', 'libwebp', '-quality', '72', '-frames:v', '1', out]);
+}
+
 /** المعالجةُ المحلّيّةُ كلُّها (ملفٌّ ← ملفّان) — منفصلةٌ لتُختبَرَ بلا R2 ولا قاعدة */
 export async function transcodeLocal(src, out, poster) {
   const probe = await ff(['-i', src], { allowFail: true });   // بلا مخرجٍ يطبعُ الوصفَ ويخرج
@@ -84,6 +96,7 @@ export async function transcodeLocal(src, out, poster) {
   await transcode(src, out, hdr, fps);
   // الغلافُ من الناتجِ لا من الأصل: مدوَّرٌ ومطابَقُ الألوانِ كما سيُرى
   await ff(['-threads', '1', '-y', '-ss', '0.3', '-i', out, '-frames:v', '1', '-q:v', '4', poster]);
+  await smallPoster(poster, smallPosterPath(poster));
   return { hdr };
 }
 
@@ -104,6 +117,7 @@ async function processJob({ id, src_key: srcKey }) {
 
     await putObject(videoKey(id, '720.mp4'), fs.readFileSync(out), 'video/mp4');
     await putObject(videoKey(id, 'poster.jpg'), fs.readFileSync(poster), 'image/jpeg');
+    await putObject(videoKey(id, SMALL_POSTER), fs.readFileSync(smallPosterPath(poster)), 'image/webp');
     await deleteObject(srcKey).catch(() => {});
     await query("UPDATE media_jobs SET status = 'done', error = NULL, updated_at = now() WHERE id = $1", [id]);
     console.log(`✓ فيديو ${id} جاهز${hdr ? ' (HDR ← SDR)' : ''} — ${(fs.statSync(out).size / 1e6).toFixed(1)}MB`);
@@ -114,8 +128,49 @@ async function processJob({ id, src_key: srcKey }) {
   } finally {
     clearInterval(pulse);
     current = null;
-    for (const f of [src, out, poster]) fs.rm(f, { force: true }, () => {});
+    for (const f of [src, out, poster, smallPosterPath(poster)]) fs.rm(f, { force: true }, () => {});
   }
+}
+
+/**
+ * الفيديوهاتُ الأقدمُ من الغلافِ الصغير (وما نُقلَ من كلاوديناري) تُكمَّلُ مرّةً واحدة: نقرأُ
+ * قائمةَ المحرّك، وكلُّ فيديو إلهُ poster.jpg وما إلهُ الصغيرُ يُصنَعُ له من الكبير. مفاتيحُ
+ * جديدةٌ فقط — لا يُلمَسُ ملفٌّ موجود. والتكرارُ آمن: ما اكتملَ يُتخطّى.
+ */
+let postersBusy = false;
+export async function backfillSmallPosters({ limit = 500 } = {}) {
+  if (postersBusy || stopping) return 0;
+  postersBusy = true;
+  let made = 0;
+  try {
+    const keys = new Set(await listKeys('v/'));
+    const todo = [...keys]
+      .filter((k) => /^v\/[a-f0-9]{32}\/poster\.jpg$/.test(k) && !keys.has(k.replace(/poster\.jpg$/, SMALL_POSTER)))
+      .slice(0, limit);
+    for (const key of todo) {
+      if (stopping) break;
+      const tag = crypto.randomBytes(6).toString('hex');
+      const src = path.join(os.tmpdir(), `bz-p-${tag}-poster.jpg`), out = smallPosterPath(src);
+      try {
+        const res = await fetch(publicUrl(key));
+        if (!res.ok) throw new Error(`${res.status}`);
+        fs.writeFileSync(src, Buffer.from(await res.arrayBuffer()));
+        await smallPoster(src, out);
+        await putObject(key.replace(/poster\.jpg$/, SMALL_POSTER), fs.readFileSync(out), 'image/webp');
+        made++;
+      } catch (e) {
+        console.warn(`⚠️ غلاف صغير ${key}:`, e.message);
+      } finally {
+        for (const f of [src, out]) fs.rm(f, { force: true }, () => {});
+      }
+    }
+    if (made) console.log(`✓ أغلفة صغيرة: ${made} من ${todo.length}`);
+  } catch (e) {
+    console.error('⚠️ إكمال الأغلفة الصغيرة:', e.message);
+  } finally {
+    postersBusy = false;
+  }
+  return made;
 }
 
 /** يحجز أقدم فيديو بالانتظار — نسختان لا تأخذان نفس الفيديو أبداً */

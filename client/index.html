@@ -61,8 +61,37 @@
     <link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/tajawal-arabic-400.woff2" />
     <link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/tajawal-arabic-700.woff2" />
     <link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/playfair-latin-700.woff2" />
-    <link rel="preconnect" href="https://res.cloudinary.com" crossorigin />
+    <!-- الاتصالُ بالخادمِ وبمخزنِ الصورِ يُفتَحُ الآن لا بعدَ الحزمة: على نتِّ الجوّالِ كلُّ اتصالٍ
+         جديدٍ (اسمٌ + مصافحةٌ + تشفير) ثلاثُ جولاتٍ أو أربع — نصفُ ثانيةٍ لكلِّ نطاق. -->
+    <link rel="preconnect" href="https://api.bazarastore.site" />
+    <link rel="preconnect" href="https://media.bazarastore.site" />
     <link rel="dns-prefetch" href="https://res.cloudinary.com" />
+    <!-- بياناتُ الصفحةِ تُطلَبُ مع الحزمةِ لا بعدَها: كان التسلسلُ «HTML ← الحزمةُ كلُّها ← طلبُ
+         البيانات ← الصور»، فعلى 3G ما كانت أوّلُ صورةٍ تبدأُ قبلَ الثانيةِ الرابعة. هنا نطلقُ طلبَ
+         الصفحةِ فوراً، والتطبيقُ يلتقطُ الجوابَ نفسَه (src/api/client.js ← __bzEarly) بدلَ أن يطلبَه. -->
+    <script>
+      (function () {
+        try {
+          var A = '%VITE_API_URL%';
+          if (!A || A.charAt(0) === '%') A = '/api';
+          var P = location.pathname.replace(/\/+$/, '') || '/';
+          var m, urls = ['/public/site-info'];
+          var d = function (x) { try { return decodeURIComponent(x); } catch (e) { return x; } };
+          if (P === '/shop') urls.push('/public/home');
+          else if ((m = /^\/store\/([^/]+)\/product\/([^/]+)$/.exec(P))) urls.push('/public/product/' + d(m[2]), '/public/store/' + d(m[1]));
+          else if ((m = /^\/store\/([^/]+)\/reels$/.exec(P))) urls.push('/public/reels?offset=0&store=' + encodeURIComponent(d(m[1])));
+          else if ((m = /^\/store\/([^/]+)$/.exec(P))) urls.push('/public/store/' + d(m[1]));
+          else if ((m = /^\/product\/([^/]+)$/.exec(P))) urls.push('/public/product/' + d(m[1]));
+          else if (P === '/reels') urls.push('/public/reels?offset=0');
+          var E = (window.__bzEarly = { t: Date.now(), r: {} });
+          urls.forEach(function (u) {
+            E.r[u] = fetch(A + u, { credentials: 'include', headers: { accept: 'application/json' } })
+              .then(function (res) { return res.ok ? res.json() : null; })
+              .catch(function () { return null; });
+          });
+        } catch (e) {}
+      })();
+    </script>
 
     <!-- وسوم meta افتراضية (تُحدَّث ديناميكياً عبر react-helmet-async) -->
     <title>بازارا (Bazara) — منصة وأزياء فاخرة | بازارا</title>
